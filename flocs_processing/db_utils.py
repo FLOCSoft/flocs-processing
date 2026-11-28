@@ -148,11 +148,12 @@ class FlocsDB:
                 f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.downloaded.value} where target_name=='{name}' and sas_id_target=='{target}'"
             )
 
-    def set_field_downloaded(self, name, target):
+    def set_field_downloaded(self, name, target, number_subbands_downloaded=None):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set downloaded=1 where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set downloaded=1, number_subbands_downloaded=COALESCE(?, number_subbands_downloaded) where target_name==? and sas_id_target==?",
+                (number_subbands_downloaded, name, target),
             )
 
     def update_target_sas_id(self, old_sas_id: str, new_sas_id: str):

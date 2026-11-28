@@ -26,6 +26,7 @@ from flocs_processing.pipeline_runners import (
 
 import configparser
 import datetime
+import math
 import oracledb
 import os
 import pathlib
@@ -359,7 +360,15 @@ def ilotss():
                                 raise RuntimeError
 
                 if not target_downloaded:
-                    if get_status(stage_id_target) == STAGING_STATUS.partial_success:
+                    target_status = get_status(stage_id_target)
+                    if target_status in (STAGING_STATUS.failed, STAGING_STATUS.aborted):
+                        CURRENT_DB.set_field_failed(
+                            field["target_name"], field["sas_id_target"]
+                        )
+                        raise AirflowFailException(
+                            f"Target staging {stage_id_target}: {target_status}."
+                        )
+                    if target_status == STAGING_STATUS.partial_success:
                         if schedule_tries_tar < MAX_RESCHEDULES_TARGET:
                             print(
                                 f"Partial success for target; rescheduling {MAX_RESCHEDULES_TARGET - schedule_tries_tar} more times."
@@ -367,11 +376,18 @@ def ilotss():
                             reschedule(stage_id_target)
                             schedule_tries_tar += 1
                             continue
-                    if len(get_surls_online(stage_id_target)) >= int(
+                    if len(get_surls_online(stage_id_target)) >= math.ceil(
                         ACCEPTED_ONLINE_FRACTION
                         * len(get_surls_requested(stage_id_target))
                     ):
                         target_staged = True
+                    elif target_status in (STAGING_STATUS.success, STAGING_STATUS.partial_success):
+                        CURRENT_DB.set_field_failed(
+                            field["target_name"], field["sas_id_target"]
+                        )
+                        raise AirflowFailException(
+                            f"Target staging {stage_id_target} finished below {ACCEPTED_ONLINE_FRACTION:.0%} availability."
+                        )
                     if target_staged and not target_downloaded:
                         dl_path = os.path.join(DATA_DIR, field["target_name"], "target")
                         cmd = f"flocs-lta download --outdir {dl_path} {stage_id_target}"
@@ -391,12 +407,19 @@ def ilotss():
                             if not proc.returncode:
                                 CURRENT_DB.set_status_downloaded(
                                     field["target_name"],
+                                    "target",
                                     field["sas_id_target"],
                                 )
                                 target_downloaded = True
                             else:
                                 raise RuntimeError
                 if calibrator_downloaded and target_downloaded:
+                    num_downloaded_targ = len(
+                        list(pathlib.Path(target_full_path).glob("*.MS"))
+                    )
+                    CURRENT_DB.set_field_downloaded(
+                        field["target_name"], field["sas_id_target"], num_downloaded_targ
+                    )
                     CURRENT_DB.set_field_processing(
                         field["target_name"], field["sas_id_target"]
                     )
