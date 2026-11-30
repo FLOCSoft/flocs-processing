@@ -117,47 +117,52 @@ class FlocsDB:
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.nothing.value}' where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.nothing.value}', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_field_downloading(self, name, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.downloading.value}' where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.downloading.value}', processing_step='download', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_field_processing(self, name, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}' where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_field_finished(self, name, target):
-        query = f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}' where target_name=='{name}' and sas_id_target=='{target}'"
+        query = f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'"
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
-            cursor.execute(query)
+            cursor.execute(query, (datetime.now(timezone.utc).isoformat(),))
 
     def set_field_failed(self, name, target):
-        query = f"update {self.TABLE_NAME} set status='{FIELD_STATUS.failed.value}' where target_name=='{name}' and sas_id_target=='{target}'"
+        query = f"update {self.TABLE_NAME} set status='{FIELD_STATUS.failed.value}', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'"
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
-            cursor.execute(query)
+            cursor.execute(query, (datetime.now(timezone.utc).isoformat(),))
 
     def set_status_nothing(self, name, identifier, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.nothing.value} where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.nothing.value}, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_status_failed(self, name, identifier, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.error.value} where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.error.value}, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_status_processing(self, name, identifier, target):
@@ -167,36 +172,40 @@ class FlocsDB:
                 f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.processing.value} where target_name=='{name}' and sas_id_target=='{target}'"
             )
             cursor.execute(
-                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}' where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}', processing_step=?, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (identifier, datetime.now(timezone.utc).isoformat()),
             )
 
     def set_status_await_approval(self, name, identifier, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.await_approval.value} where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.await_approval.value}, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_status_finished(self, name, identifier, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.finished.value} where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.finished.value}, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_status_downloaded(self, name, identifier, target):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.downloaded.value} where target_name=='{name}' and sas_id_target=='{target}'"
+                f"update {self.TABLE_NAME} set status_{identifier}={PIPELINE_STATUS.downloaded.value}, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                (datetime.now(timezone.utc).isoformat(),),
             )
 
     def set_field_downloaded(self, name, target, number_subbands_downloaded=None):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set downloaded=1, number_subbands_downloaded=COALESCE(?, number_subbands_downloaded) where target_name==? and sas_id_target==?",
-                (number_subbands_downloaded, name, target),
+                f"update {self.TABLE_NAME} set downloaded=1, number_subbands_downloaded=COALESCE(?, number_subbands_downloaded), last_updated_at=? where target_name==? and sas_id_target==?",
+                (number_subbands_downloaded, datetime.now(timezone.utc).isoformat(), name, target),
             )
 
     def update_target_sas_id(self, old_sas_id: str, new_sas_id: str):
