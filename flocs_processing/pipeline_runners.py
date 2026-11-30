@@ -1,4 +1,6 @@
 import configparser
+import csv
+import math
 import os
 import pathlib
 import re
@@ -62,6 +64,15 @@ def get_most_recent_run(searchpath: str, sas_id: str, pipeline: str) -> pathlib.
     except IndexError:
         print(f"No {pipeline} run for {sas_id} found")
         raise RuntimeError(f"No {pipeline} run for {sas_id} found")
+
+
+def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
+    run = get_most_recent_run(outdir, f"L{sas_id}_", "VLBI_delay-calibration")
+    results = run / "results_VLBI_delay-calibration"
+    solutions = list(results.glob("merged*selfcalcycle???_linearfulljones*.h5"))
+    if len(solutions) != 1:
+        raise AirflowFailException(f"Expected one final delay solution in {results}.")
+    return solutions[0]
 
 
 def _ddf_pipeline_log_paths(field) -> tuple[pathlib.Path, pathlib.Path]:
@@ -415,6 +426,31 @@ def run_linc_target_toil(field, db: FlocsDB):
             raise RuntimeError
 
 
+def record_delay_calibrator(field, db: FlocsDB, outdir):
+    try:
+        solution = get_delay_solution(outdir, field["sas_id_target"])
+        source = re.search(r"ILTJ\d{6}\.\d{2}[+\-]\d{6}\.\d{1}", solution.name)
+        source = source.group(0) if source else solution.name
+        phase_score, amp_score = None, None
+        validation = solution.parent / "validation_solutions.csv"
+        if validation.is_file():
+            with validation.open(newline="") as stream:
+                reader = csv.DictReader(stream)
+                reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+                rows = [row for row in reader if row["source_id"] == source]
+            if len(rows) != 1:
+                raise AirflowFailException(f"Expected one validation row for {source} in {validation}.")
+            scores = []
+            for key in ("phase_score", "amp_score"):
+                score = float(rows[0][key]) if rows[0].get(key) else None
+                scores.append(score if score is not None and math.isfinite(score) else None)
+            phase_score, amp_score = scores
+        db.set_delay_calibrator(field["target_name"], field["sas_id_target"], source, phase_score, amp_score)
+    except Exception:
+        db.set_status_failed(field["target_name"], "vlbi_delay", field["sas_id_target"])
+        raise
+
+
 def run_pilot_delay_cwltool(field, db: FlocsDB, mode="widefield"):
     print(
         f"Processing delay calibration for {field['target_name']} {field['sas_id_target']}"
@@ -518,6 +554,8 @@ def run_pilot_delay_cwltool(field, db: FlocsDB, mode="widefield"):
                 if (status == "RUNNING") or (status == "PENDING"):
                     time.sleep(60)
                 elif status == "COMPLETED":
+                    if mode == "widefield":
+                        record_delay_calibrator(field, db, outdir)
                     if NEEDS_MANUAL_APPROVAL_DELAY:
                         db.set_status_await_approval(
                             field["target_name"], "vlbi_delay", field["sas_id_target"]
@@ -659,6 +697,8 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
                 success = True
 
         if success:
+            if mode == "widefield":
+                record_delay_calibrator(field, db, outdir)
             if NEEDS_MANUAL_APPROVAL_DELAY:
                 db.set_status_await_approval(
                     field["target_name"], "vlbi_delay", field["sas_id_target"]
@@ -688,9 +728,7 @@ def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
         target_ms_path = target_path / "results_LINC_target" / "results"
         print(f"Using LINC target run: {target_path}")
 
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[0]
+        sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {sols}")
 
         source_cat = os.path.join(DATA_DIR, field["target_name"], "vlbi_target.csv")
@@ -792,9 +830,7 @@ def run_pilot_ddcal_toil(field, db: FlocsDB, mode: str = "widefield"):
         target_ms_path = target_path / "results_LINC_target" / "results"
         print(f"Using LINC target run: {target_path}")
 
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[0]
+        sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {sols}")
 
         source_cat = os.path.join(DATA_DIR, field["target_name"], "vlbi_target.csv")
@@ -1267,11 +1303,7 @@ def run_prepare_ddf_subtract(field, db: FlocsDB):
         print(
             "No MSes found in delay-calibration output, will apply delay solutions to LINC."
         )
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        delay_sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[
-            0
-        ]
+        delay_sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {delay_sols}")
 
         linc_path = get_most_recent_run(outdir, field["sas_id_target"], "LINC_target")
@@ -1370,11 +1402,7 @@ def run_prepare_ddf(field, db: FlocsDB):
         print(
             "No MSes found in delay-calibration output, will apply delay solutions to LINC."
         )
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        delay_sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[
-            0
-        ]
+        delay_sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {delay_sols}")
 
         linc_path = get_most_recent_run(outdir, field["sas_id_target"], "LINC_target")
