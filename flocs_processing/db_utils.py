@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from enum import Enum
 import functools
 import sqlite3
@@ -43,6 +44,27 @@ class FlocsDB:
     def __init__(self, dbname: str, db_table: str):
         self.DATABASE = dbname
         self.TABLE_NAME = db_table
+
+    def record_run_start(self, name, target, run_id, *, cluster, user, host,
+                         input_location, work_directory, output_location):
+        now = datetime.now(timezone.utc).isoformat()
+        values = dict(name=name, target=target, run_id=run_id, now=now,
+                      cluster=cluster, user=user, host=host, input_location=input_location,
+                      work_directory=work_directory, output_location=output_location)
+        with sqlite3.connect(self.DATABASE) as db:
+            cursor = db.execute(
+                f"""UPDATE {self.TABLE_NAME} SET
+                    processing_start_time=CASE WHEN workflow_run_id=:run_id
+                        THEN COALESCE(processing_start_time, :now) ELSE :now END,
+                    workflow_run_id=:run_id, processing_cluster=:cluster,
+                    processing_user=:user, processing_host=:host,
+                    input_location=:input_location, work_directory=:work_directory,
+                    output_location=:output_location, last_updated_at=:now
+                    WHERE target_name=:name AND sas_id_target=:target""",
+                values,
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(f"Expected one field {name}, target {target}; updated {cursor.rowcount}.")
 
     def get_db_columns(self, obsid: str = "", intent="%"):
         valid_intent = ["vlbi-widefield", "vlbi-single-target"]
