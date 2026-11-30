@@ -7,7 +7,7 @@ name = "flocs-processing"
 version = "0.0.0"
 description = ""
 requires-python = ">=3.10"
-dependencies = ["cyclopts", "structlog", "packaging"]
+dependencies = ["cyclopts", "structlog", "packaging", "astropy", "numpy"]
 
 [project.scripts]
 flocs-processing = "flocs_processing.flocs_processing:main"
