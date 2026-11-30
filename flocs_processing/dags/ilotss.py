@@ -145,7 +145,18 @@ def get_approval(field, identifier, needs_approval):
         return field
 
 
-@dag(max_active_runs=4)
+def record_run_success(context):
+    CURRENT_DB.record_run_end(f"{context['dag'].dag_id}:{context['run_id']}")
+
+
+def record_run_failure(context):
+    CURRENT_DB.record_run_end(
+        f"{context['dag'].dag_id}:{context['run_id']}",
+        str(context.get("exception") or context["reason"]),
+    )
+
+
+@dag(max_active_runs=4, on_success_callback=record_run_success, on_failure_callback=record_run_failure)
 def ilotss():
     @task
     def get_unprocessed_target():
