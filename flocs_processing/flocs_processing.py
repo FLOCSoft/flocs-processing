@@ -1,11 +1,16 @@
 #!/usr/bin/env python
 from .db_utils import FlocsDB
 from .processors import FlocsAirflowProcessor
+from astropy import units as u
+from astropy.coordinates import AltAz, EarthLocation, SkyCoord
+from astropy.time import Time
+from astropy.utils import iers
 from cyclopts import Parameter
 from datetime import datetime, timezone
 from enum import Enum
 import cyclopts
 import functools
+import numpy as np
 import oracledb
 import subprocess
 import structlog
@@ -225,6 +230,16 @@ def get_lta_metadata(
             "time_resolution_s": intervals.pop() if len(intervals) == 1 else None,
             "observation_date": date.isoformat() if date is not None else None,
             "integration_hours": duration / 3600 if duration is not None else None,
+            "elevation_mean_deg": (
+                mean_elevation_deg(
+                    ra_deg=coordinates.rightAscension,
+                    dec_deg=coordinates.declination,
+                    start=date,
+                    duration_s=duration,
+                )
+                if coordinates is not None and date is not None and duration is not None
+                else None
+            ),
             "nr_core": observation.nrStationsCore,
             "nr_remote": observation.nrStationsRemote,
             "nr_international": observation.nrStationsInternational,
@@ -238,6 +253,27 @@ def get_lta_metadata(
             )
             return {}
         raise
+
+
+def mean_elevation_deg(
+    ra_deg: float, dec_deg: float, start: datetime, duration_s: float
+) -> float:
+    """Estimate mean target elevation at the LOFAR core over the observation."""
+    lofar = EarthLocation.from_geodetic(
+        lon=6.869837540 * u.deg,
+        lat=52.915122495 * u.deg,
+        height=15 * u.m,
+    )
+    target = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg)
+
+    # Sample the midpoint of 100 equal intervals.
+    offsets = (np.arange(100) + 0.5) * duration_s / 100
+    times = Time(start, scale="utc") + offsets * u.s
+
+    with iers.conf.set_temp("auto_download", False):
+        elevations = target.transform_to(AltAz(obstime=times, location=lofar)).alt.deg
+
+    return float(elevations.mean())
 
 
 @app.command()
