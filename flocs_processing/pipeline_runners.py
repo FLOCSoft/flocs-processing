@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shlex
+import statistics
 import subprocess
 import time
 
@@ -73,6 +74,47 @@ def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
     if len(solutions) != 1:
         raise AirflowFailException(f"Expected one final delay solution in {results}.")
     return solutions[0]
+
+
+def get_solution_source(solution: pathlib.Path) -> str:
+    source = re.search(r"ILTJ\d{6}\.\d{2}[+\-]\d{6}\.\d{1}", solution.name)
+    return source.group(0) if source else solution.name.removeprefix("select_")
+
+
+def read_validation_scores(path: pathlib.Path) -> dict:
+    """Read scores for sources that passed DD validation."""
+    with path.open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+        rows = list(reader)
+    rows = [
+        row
+        for row in rows
+        if row["accept_image"].lower() == "true"
+        and row["accept_solutions"].lower() == "true"
+    ]
+    scores = {}
+    for row in rows:
+        values = []
+        for key in ("phase_score", "amp_score"):
+            value = float(row[key]) if row.get(key) else None
+            values.append(value if value is not None and math.isfinite(value) else None)
+        scores[row["source_id"]] = values
+    return scores
+
+
+def get_dd_calibrator_scores(results: pathlib.Path) -> tuple:
+    """Summarise the final individual calibration solutions exported by PILOT."""
+    sources = {get_solution_source(solution) for solution in results.glob("*.h5")
+               if solution.name != "merged.h5"}
+    scores = read_validation_scores(results / "validation.csv") if sources else {}
+
+    summary = []
+    for index in (0, 1):  # phase, then amplitude
+        measured = [scores[source][index] for source in sources if scores[source][index] is not None]
+        summary.extend((min(measured), max(measured), statistics.median(measured))
+                       if measured else (None, None, None))
+    return (len(sources), *summary)
 
 
 def _ddf_pipeline_log_paths(field) -> tuple[pathlib.Path, pathlib.Path]:
@@ -744,6 +786,16 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
             raise RuntimeError
 
 
+def record_dd_calibrators(field, db: FlocsDB, outdir):
+    try:
+        run = get_most_recent_run(outdir, f"L{field['sas_id_target']}_", "VLBI_dd-calibration")
+        scores = get_dd_calibrator_scores(run / "results_VLBI_dd-calibration")
+        db.set_dd_calibrator_scores(field["target_name"], field["sas_id_target"], *scores)
+    except Exception:
+        db.set_status_failed(field["target_name"], "vlbi_dd", field["sas_id_target"])
+        raise
+
+
 def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
     print(
         f"Processing ILT dd calibration for {field['target_name']} {field['sas_id_target']}"
@@ -832,6 +884,7 @@ def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
                 if (status == "RUNNING") or (status == "PENDING"):
                     time.sleep(60)
                 elif status == "COMPLETED":
+                    record_dd_calibrators(field, db, outdir)
                     db.set_status_finished(
                         field["target_name"], "vlbi_dd", field["sas_id_target"]
                     )
@@ -956,6 +1009,7 @@ def run_pilot_ddcal_toil(field, db: FlocsDB, mode: str = "widefield"):
             if pattern.search(f_err.read()):
                 success = True
         if success:
+            record_dd_calibrators(field, db, outdir)
             db.set_status_finished(
                 field["target_name"], "vlbi_dd", field["sas_id_target"]
             )
