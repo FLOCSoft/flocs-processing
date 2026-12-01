@@ -2,6 +2,7 @@ from enum import Enum
 from flocs_processing.db_utils import PIPELINE_STATUS, FlocsDB
 from flocs_processing.flocs_processing import FIELD_STATUS, get_target_products
 from flocs_processing.pipeline_runners import (
+    record_step_execution,
     get_most_recent_run,
     get_ddf_job_id_from_log,
     get_ddf_rundir_from_log,
@@ -468,12 +469,13 @@ def ilotss():
             )
             return field
         else:
-            if CWL_RUNNER_LINC_CALIBRATOR == "cwltool":
-                run_linc_calibrator_cwltool(field, calibrator_field=1, db=CURRENT_DB)
-            elif CWL_RUNNER_LINC_CALIBRATOR == "toil":
-                run_linc_calibrator_toil(field, calibrator_field=1, db=CURRENT_DB)
-            else:
-                raise RuntimeError("Invalid CWL runner specified.")
+            with record_step_execution(field, "calibrator1", CURRENT_DB):
+                if CWL_RUNNER_LINC_CALIBRATOR == "cwltool":
+                    run_linc_calibrator_cwltool(field, calibrator_field=1, db=CURRENT_DB)
+                elif CWL_RUNNER_LINC_CALIBRATOR == "toil":
+                    run_linc_calibrator_toil(field, calibrator_field=1, db=CURRENT_DB)
+                else:
+                    raise RuntimeError("Invalid CWL runner specified.")
         return field
 
     @task

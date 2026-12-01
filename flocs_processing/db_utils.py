@@ -1,7 +1,10 @@
 from datetime import datetime, timezone
 from enum import Enum
 import functools
+import json
+from pathlib import Path
 import sqlite3
+from uuid import uuid4
 
 
 class FIELD_STATUS(Enum):
@@ -44,6 +47,66 @@ class FlocsDB:
     def __init__(self, dbname: str, db_table: str):
         self.DATABASE = dbname
         self.TABLE_NAME = db_table
+
+    def record_step(
+        self,
+        target: str,
+        identifier: str,
+        status: int,
+        run_id: str,
+        *,
+        execution: dict | None = None,
+        metadata: dict | None = None,
+        update_only: bool = False,
+    ) -> dict:
+        """Record step timing and resources while SQL checkpoints remain authoritative."""
+        # Store one step file per target alongside the configured SQLite database.
+        database = Path(self.DATABASE).resolve()
+        path = (
+            database.with_name(database.name + ".steps")
+            / self.TABLE_NAME
+            / str(target)
+            / f"{identifier}.json"
+        )
+        try:
+            record = json.loads(path.read_text())
+        except FileNotFoundError:
+            record = {}
+        # Keep history flat: each archived attempt has no nested attempt history.
+        previous_attempts = record.pop("previous_attempts", [])
+        # Job/metadata updates leave the attempt's status and timing untouched.
+        if not update_only:
+            now = datetime.now(timezone.utc)
+            if status == PIPELINE_STATUS.processing.value:
+                # Only starting an actual attempt archives the preceding record.
+                if record:
+                    previous_attempts.append(record)
+                record = {
+                    "step_name": identifier,
+                    "target_sas_id": str(target),
+                    "status_code": status,
+                    "workflow_run_id": run_id,
+                    "execution": {"step_started_at_utc": now.isoformat()},
+                }
+            else:
+                record["status_code"] = status
+                details = record["execution"]
+                details["step_ended_at_utc"] = now.isoformat()
+                details["step_wall_time_hours"] = (
+                    now - datetime.fromisoformat(details["step_started_at_utc"])
+                ).total_seconds() / 3600
+        record.update(metadata or {})
+        record["execution"].update(execution or {})
+        record["previous_attempts"] = previous_attempts
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Replace atomically so readers always see a complete JSON document.
+        temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+        try:
+            temporary.write_text(json.dumps(record, indent=2) + "\n")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return record
 
     def record_run_start(self, name, target, run_id, *, cluster, user, host,
                          input_location, work_directory, output_location):
