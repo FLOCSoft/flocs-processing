@@ -228,6 +228,10 @@ def add_field(
     dbname: Annotated[
         str, Parameter(help="Sqlite3 database from which processing will be done.")
     ],
+    intent: Annotated[
+        Literal["vlbi-widefield", "vlbi-single-target"],
+        Parameter(help="Workflow this field needs to be processed with."),
+    ],
     table_name: Annotated[
         str, Parameter(help="Database table that will be processed.")
     ] = "processing_flocs",
@@ -238,7 +242,13 @@ def add_field(
         bool, Parameter(help="Skip the LTA metadata lookup.")
     ] = False,
 ):
+    if not pipelines and intent == "vlbi-widefield":
+        pipelines = "linc,ddf-pipeline,vlbi-delay-widefield"
+    elif not pipelines and intent == "vlbi-single-target":
+        pipelines = "linc,vlbi-delay-single-target"
+
     metadata = {} if offline else get_lta_metadata(field_name, sas_id_target)
+    metadata.update({"intent": intent, "pipelines": pipelines})
     metadata["last_updated_at"] = datetime.now(timezone.utc).isoformat()
 
     dbstr = f"insert into {table_name} (target_name"
