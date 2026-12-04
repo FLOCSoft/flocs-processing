@@ -157,6 +157,63 @@ def create_database(
         raise RuntimeError(f"Failed to create table {table_name} in database {dbname}.")
 
 
+def get_lta_metadata(field_name, sas_id_target):
+    try:
+        if _lta_connection_error is not None:
+            raise _lta_connection_error
+
+        lookup = ObservationStager(get_surls=False)
+        try:
+            lookup.find_observation_by_sasid("ALL", sas_id_target)
+        except SystemExit as error:
+            raise LookupError(f"No LTA metadata found for target {sas_id_target}.") from error
+        observation = lookup.target
+        products = CorrelatedDataProduct.isValid == 1
+        if str(lookup.obsid) == str(sas_id_target):
+            products &= CorrelatedDataProduct.observation.observationId == lookup.obsid
+        else:
+            products &= CorrelatedDataProduct.pipeline.observationId == sas_id_target
+        products = list(products)
+        pointings = list(observation.subArrayPointings)
+        named = [pointing for pointing in pointings if pointing.targetName == field_name]
+        if named:
+            pointings = named
+        sapids = {product.subArrayPointing.subArrayPointingIdentifier for product in products}
+        pointings = [pointing for pointing in pointings if pointing.subArrayPointingIdentifier in sapids]
+        if len(pointings) != 1:
+            raise ValueError(f"Cannot identify a unique beam for {field_name}, target {sas_id_target}.")
+        pointing = pointings[0]
+        products = [product for product in products
+                    if product.subArrayPointing.subArrayPointingIdentifier == pointing.subArrayPointingIdentifier]
+        widths = {product.channelWidth for product in products}
+        intervals = {product.integrationInterval for product in products}
+        coordinates = pointing.pointing
+        date = observation.startTime
+        duration = observation.duration
+        return {
+            "project_code": lookup.project,
+            "pointing_ra_deg": coordinates.rightAscension if coordinates is not None else None,
+            "pointing_dec_deg": coordinates.declination if coordinates is not None else None,
+            "number_subbands_requested": len({product.subband for product in products}),
+            "freq_min_mhz": min(product.minimumFrequency for product in products),
+            "freq_max_mhz": max(product.maximumFrequency for product in products),
+            "frequency_resolution_hz": widths.pop() if len(widths) == 1 else None,
+            "time_resolution_s": intervals.pop() if len(intervals) == 1 else None,
+            "observation_date": date.isoformat() if date is not None else None,
+            "integration_hours": duration / 3600 if duration is not None else None,
+            "nr_core": observation.nrStationsCore,
+            "nr_remote": observation.nrStationsRemote,
+            "nr_international": observation.nrStationsInternational,
+        }
+
+    except oracledb.OperationalError as error:
+        (error_obj,) = error.args
+        if error_obj.full_code != "DPY-6005":
+            raise
+        logger.warning("Cannot connect to the LTA; adding field without archive metadata.")
+        return {}
+
+
 @app.command()
 def add_field(
     field_name: Annotated[str, Parameter(help="Name of the source/field to add.")],
@@ -177,54 +234,12 @@ def add_field(
     pipelines: Annotated[
         str, Parameter(help="Pipelines this field needs to be processed with.")
     ] = "",
+    offline: Annotated[
+        bool, Parameter(help="Skip the LTA metadata lookup.")
+    ] = False,
 ):
-    if _lta_connection_error is not None:
-        raise _lta_connection_error
-
-    lookup = ObservationStager(get_surls=False)
-    try:
-        lookup.find_observation_by_sasid("ALL", sas_id_target)
-    except SystemExit as error:
-        raise LookupError(f"No LTA metadata found for target {sas_id_target}.") from error
-    observation = lookup.target
-    products = CorrelatedDataProduct.isValid == 1
-    if str(lookup.obsid) == str(sas_id_target):
-        products &= CorrelatedDataProduct.observation.observationId == lookup.obsid
-    else:
-        products &= CorrelatedDataProduct.pipeline.observationId == sas_id_target
-    products = list(products)
-    pointings = list(observation.subArrayPointings)
-    named = [pointing for pointing in pointings if pointing.targetName == field_name]
-    if named:
-        pointings = named
-    sapids = {product.subArrayPointing.subArrayPointingIdentifier for product in products}
-    pointings = [pointing for pointing in pointings if pointing.subArrayPointingIdentifier in sapids]
-    if len(pointings) != 1:
-        raise ValueError(f"Cannot identify a unique beam for {field_name}, target {sas_id_target}.")
-    pointing = pointings[0]
-    products = [product for product in products
-                if product.subArrayPointing.subArrayPointingIdentifier == pointing.subArrayPointingIdentifier]
-    widths = {product.channelWidth for product in products}
-    intervals = {product.integrationInterval for product in products}
-    coordinates = pointing.pointing
-    date = observation.startTime
-    duration = observation.duration
-    metadata = {
-        "project_code": lookup.project,
-        "pointing_ra_deg": coordinates.rightAscension if coordinates is not None else None,
-        "pointing_dec_deg": coordinates.declination if coordinates is not None else None,
-        "number_subbands_requested": len({product.subband for product in products}),
-        "freq_min_mhz": min(product.minimumFrequency for product in products),
-        "freq_max_mhz": max(product.maximumFrequency for product in products),
-        "frequency_resolution_hz": widths.pop() if len(widths) == 1 else None,
-        "time_resolution_s": intervals.pop() if len(intervals) == 1 else None,
-        "observation_date": date.isoformat() if date is not None else None,
-        "integration_hours": duration / 3600 if duration is not None else None,
-        "nr_core": observation.nrStationsCore,
-        "nr_remote": observation.nrStationsRemote,
-        "nr_international": observation.nrStationsInternational,
-        "last_updated_at": datetime.now(timezone.utc).isoformat(),
-    }
+    metadata = {} if offline else get_lta_metadata(field_name, sas_id_target)
+    metadata["last_updated_at"] = datetime.now(timezone.utc).isoformat()
 
     dbstr = f"insert into {table_name} (target_name"
     if len(sas_id_calibrators) == 1:
