@@ -26,11 +26,13 @@ from flocs_processing.pipeline_runners import (
 
 import configparser
 import datetime
+import getpass
 import math
 import oracledb
 import os
 import pathlib
 import random
+import socket
 import sqlite3
 import subprocess
 import time
@@ -173,6 +175,16 @@ def ilotss():
             raise AirflowSkipException("No unprocessed fields found.")
         if conf.get("target_name") and field["target_name"] != conf["target_name"]:
             raise AirflowFailException("Requested target name and SAS ID do not match.")
+        context = get_current_context()
+        CURRENT_DB.record_run_start(
+            field["target_name"], field["sas_id_target"],
+            f"{context['dag'].dag_id}:{context['dag_run'].run_id}",
+            cluster=parser["DEFAULT"].get("PROCESSING_CLUSTER") or os.getenv("SLURM_CLUSTER_NAME") or None,
+            user=getpass.getuser(), host=socket.gethostname(),
+            input_location=os.path.join(DATA_DIR, field["target_name"]),
+            work_directory=PROCESSING_DIR,
+            output_location=os.path.join(OUTPUT_DIR, field["target_name"]),
+        )
         print(field["target_name"])
         return field
 
