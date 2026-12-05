@@ -296,15 +296,15 @@ def ilotss():
 
             if stage_calibrators or stage_target:
                 print(f"Field {field['sas_id_target']} is not downloaded.")
-                stager = ObservationStager(get_surls=True)
+                stager = ObservationStager(get_surls=stage_target)
                 stager.find_observation_by_sasid(
                     "ALL",
                     field["sas_id_target"],
-                    None,
-                    120,
-                    168,
+                    minfreq=field["freq_min_mhz"],
+                    maxfreq=field["freq_max_mhz"],
                 )
                 if stage_calibrators:
+                    stager.get_surls = True
                     stager.find_nearest_calibrators(2, 120, 168)
                     stage_id_calibrators = stager.stage_calibrators()
                 if stage_target:
