@@ -45,12 +45,32 @@ class FlocsDB:
         self.DATABASE = dbname
         self.TABLE_NAME = db_table
 
-    def record_run_start(self, name, target, run_id, *, cluster, user, host,
-                         input_location, work_directory, output_location):
+    def record_run_start(
+        self,
+        name,
+        target,
+        run_id,
+        *,
+        cluster,
+        user,
+        host,
+        input_location,
+        work_directory,
+        output_location,
+    ):
         now = datetime.now(timezone.utc).isoformat()
-        values = dict(name=name, target=target, run_id=run_id, now=now,
-                      cluster=cluster, user=user, host=host, input_location=input_location,
-                      work_directory=work_directory, output_location=output_location)
+        values = dict(
+            name=name,
+            target=target,
+            run_id=run_id,
+            now=now,
+            cluster=cluster,
+            user=user,
+            host=host,
+            input_location=input_location,
+            work_directory=work_directory,
+            output_location=output_location,
+        )
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.execute(
                 f"""UPDATE {self.TABLE_NAME} SET
@@ -64,7 +84,9 @@ class FlocsDB:
                 values,
             )
             if cursor.rowcount != 1:
-                raise LookupError(f"Expected one field {name}, target {target}; updated {cursor.rowcount}.")
+                raise LookupError(
+                    f"Expected one field {name}, target {target}; updated {cursor.rowcount}."
+                )
 
     def get_db_columns(self, obsid: str = "", intent="%"):
         valid_intent = ["vlbi-widefield", "vlbi-single-target", "%"]

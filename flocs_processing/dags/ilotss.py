@@ -177,10 +177,14 @@ def ilotss():
             raise AirflowFailException("Requested target name and SAS ID do not match.")
         context = get_current_context()
         CURRENT_DB.record_run_start(
-            field["target_name"], field["sas_id_target"],
-            f"{context['dag'].dag_id}:{context['dag_run'].run_id}",
-            cluster=parser["DEFAULT"].get("PROCESSING_CLUSTER") or os.getenv("SLURM_CLUSTER_NAME") or None,
-            user=getpass.getuser(), host=socket.gethostname(),
+            name=field["target_name"],
+            target=field["sas_id_target"],
+            run_id=f"{context['dag'].dag_id}:{context['dag_run'].run_id}",
+            cluster=parser["DEFAULT"].get("PROCESSING_CLUSTER")
+            or os.getenv("SLURM_CLUSTER_NAME")
+            or None,
+            user=getpass.getuser(),
+            host=socket.gethostname(),
             input_location=os.path.join(DATA_DIR, field["target_name"]),
             work_directory=PROCESSING_DIR,
             output_location=os.path.join(OUTPUT_DIR, field["target_name"]),
