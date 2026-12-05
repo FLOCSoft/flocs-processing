@@ -146,31 +146,6 @@ def create_database(
         raise RuntimeError(f"Failed to create table {table_name} in database {dbname}.")
 
 
-def get_target_products(lookup, field_name, sas_id_target, minfreq=None, maxfreq=None):
-    products = CorrelatedDataProduct.isValid == 1
-    if str(lookup.obsid) == str(sas_id_target):
-        products &= CorrelatedDataProduct.observation.observationId == lookup.obsid
-    else:
-        products &= CorrelatedDataProduct.pipeline.observationId == sas_id_target
-    if minfreq is not None:
-        products &= CorrelatedDataProduct.minimumFrequency >= minfreq
-    if maxfreq is not None:
-        products &= CorrelatedDataProduct.maximumFrequency <= maxfreq
-    products = list(products)
-    pointings = list(lookup.target.subArrayPointings)
-    named = [pointing for pointing in pointings if pointing.targetName == field_name]
-    if named:
-        pointings = named
-    sapids = {product.subArrayPointing.subArrayPointingIdentifier for product in products}
-    pointings = [pointing for pointing in pointings if pointing.subArrayPointingIdentifier in sapids]
-    if len(pointings) != 1:
-        raise ValueError(f"Cannot identify a unique beam for {field_name}, target {sas_id_target}.")
-    pointing = pointings[0]
-    products = [product for product in products
-                if product.subArrayPointing.subArrayPointingIdentifier == pointing.subArrayPointingIdentifier]
-    return pointing, products
-
-
 def get_lta_metadata(
     field_name: str,
     sas_id_target: str,
@@ -187,9 +162,27 @@ def get_lta_metadata(
         except SystemExit as error:
             raise LookupError(f"No LTA metadata found for target {sas_id_target}.") from error
         observation = lookup.target
-        pointing, products = get_target_products(
-            lookup, field_name, sas_id_target, minfreq, maxfreq
-        )
+        products = CorrelatedDataProduct.isValid == 1
+        if str(lookup.obsid) == str(sas_id_target):
+            products &= CorrelatedDataProduct.observation.observationId == lookup.obsid
+        else:
+            products &= CorrelatedDataProduct.pipeline.observationId == sas_id_target
+        if minfreq is not None:
+            products &= CorrelatedDataProduct.minimumFrequency >= minfreq
+        if maxfreq is not None:
+            products &= CorrelatedDataProduct.maximumFrequency <= maxfreq
+        products = list(products)
+        pointings = list(observation.subArrayPointings)
+        named = [pointing for pointing in pointings if pointing.targetName == field_name]
+        if named:
+            pointings = named
+        sapids = {product.subArrayPointing.subArrayPointingIdentifier for product in products}
+        pointings = [pointing for pointing in pointings if pointing.subArrayPointingIdentifier in sapids]
+        if len(pointings) != 1:
+            raise ValueError(f"Cannot identify a unique beam for {field_name}, target {sas_id_target}.")
+        pointing = pointings[0]
+        products = [product for product in products
+                    if product.subArrayPointing.subArrayPointingIdentifier == pointing.subArrayPointingIdentifier]
         widths = {product.channelWidth for product in products}
         intervals = {product.integrationInterval for product in products}
         coordinates = pointing.pointing
