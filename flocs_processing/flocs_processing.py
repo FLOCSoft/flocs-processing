@@ -206,10 +206,10 @@ def get_lta_metadata(
 
     except oracledb.OperationalError as error:
         (error_obj,) = error.args
-        if error_obj.full_code != "DPY-6005" or minfreq is not None or maxfreq is not None:
-            raise
-        logger.warning("Cannot connect to the LTA; adding field without archive metadata.")
-        return {}
+        if error_obj.full_code == "DPY-6005":
+            logger.warning("Cannot connect to the LTA; adding field without archive metadata.")
+            return {}
+        raise
 
 
 @app.command()
@@ -248,14 +248,16 @@ def add_field(
 ):
     if freq_min_mhz is not None and freq_max_mhz is not None and freq_min_mhz >= freq_max_mhz:
         raise ValueError("Minimum target frequency must be below maximum target frequency.")
-    if offline and (freq_min_mhz is not None or freq_max_mhz is not None):
-        raise ValueError("Frequency bounds require an LTA metadata lookup.")
     if not pipelines and intent == "vlbi-widefield":
         pipelines = "linc,ddf-pipeline,vlbi-delay-widefield"
     elif not pipelines and intent == "vlbi-single-target":
         pipelines = "linc,vlbi-delay-single-target"
 
-    metadata = {} if offline else get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
+    metadata = {"freq_min_mhz": freq_min_mhz, "freq_max_mhz": freq_max_mhz}
+    if not offline:
+        metadata.update(
+            get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
+        )
     metadata.update({"intent": intent, "pipelines": pipelines})
     metadata["last_updated_at"] = datetime.now(timezone.utc).isoformat()
 
