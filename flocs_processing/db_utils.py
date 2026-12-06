@@ -50,7 +50,6 @@ class FlocsDB:
         name,
         target,
         run_id,
-        *,
         cluster,
         user,
         host,
