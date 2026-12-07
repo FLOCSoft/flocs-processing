@@ -554,8 +554,7 @@ def run_pilot_delay_cwltool(field, db: FlocsDB, mode="widefield"):
                 if (status == "RUNNING") or (status == "PENDING"):
                     time.sleep(60)
                 elif status == "COMPLETED":
-                    if mode == "widefield":
-                        record_delay_calibrator(field, db, outdir)
+                    record_delay_calibrator(field, db, outdir)
                     if NEEDS_MANUAL_APPROVAL_DELAY:
                         db.set_status_await_approval(
                             field["target_name"], "vlbi_delay", field["sas_id_target"]
@@ -697,8 +696,7 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
                 success = True
 
         if success:
-            if mode == "widefield":
-                record_delay_calibrator(field, db, outdir)
+            record_delay_calibrator(field, db, outdir)
             if NEEDS_MANUAL_APPROVAL_DELAY:
                 db.set_status_await_approval(
                     field["target_name"], "vlbi_delay", field["sas_id_target"]
