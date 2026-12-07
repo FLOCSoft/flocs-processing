@@ -426,26 +426,54 @@ def run_linc_target_toil(field, db: FlocsDB):
             raise RuntimeError
 
 
-def record_delay_calibrator(field, db: FlocsDB, outdir):
+def record_delay_calibrator(field: dict, db: FlocsDB, outdir: str):
     try:
-        solution = get_delay_solution(outdir, field["sas_id_target"])
-        source = re.search(r"ILTJ\d{6}\.\d{2}[+\-]\d{6}\.\d{1}", solution.name)
-        source = source.group(0) if source else solution.name
-        phase_score, amp_score = None, None
-        validation = solution.parent / "validation_solutions.csv"
-        if validation.is_file():
-            with validation.open(newline="") as stream:
-                reader = csv.DictReader(stream)
-                reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
-                rows = [row for row in reader if row["source_id"] == source]
-            if len(rows) != 1:
-                raise AirflowFailException(f"Expected one validation row for {source} in {validation}.")
-            scores = []
-            for key in ("phase_score", "amp_score"):
-                score = float(rows[0][key]) if rows[0].get(key) else None
-                scores.append(score if score is not None and math.isfinite(score) else None)
-            phase_score, amp_score = scores
-        db.set_delay_calibrator(field["target_name"], field["sas_id_target"], source, phase_score, amp_score)
+        sas_id = field["sas_id_target"]
+        run = get_most_recent_run(outdir, f"L{sas_id}_", "VLBI_delay-calibration")
+        validation = run / "results_VLBI_delay-calibration" / "validation_solutions.csv"
+        if not validation.is_file():
+            raise AirflowFailException(f"Missing delay validation CSV: {validation}.")
+
+        with validation.open(newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+            rows = list(reader)
+
+        if len(rows) != 1:
+            raise AirflowFailException(
+                f"Expected one row in {validation}, found {len(rows)}."
+            )
+        row = rows[0]
+        missing = {"source_id", "phase_score", "amp_score"} - row.keys()
+        if missing:
+            columns = ", ".join(sorted(missing))
+            raise AirflowFailException(f"Missing columns in {validation}: {columns}.")
+        source = (row["source_id"] or "").strip()
+        if not source:
+            raise AirflowFailException(f"Missing source_id in {validation}.")
+
+        scores = []
+        for key in ("phase_score", "amp_score"):
+            value = row[key]
+            if key == "amp_score" and value is not None and not value.strip():
+                print(f"Warning: no amplitude score for {source} in {validation}.")
+                scores.append(None)
+                continue
+            error = (
+                f"Expected a finite {key} for {source} in {validation}, got {value!r}."
+            )
+            try:
+                score = float(value or "")
+            except ValueError as exc:
+                raise AirflowFailException(error) from exc
+            if not math.isfinite(score):
+                raise AirflowFailException(error)
+            scores.append(score)
+
+        phase_score, amp_score = scores
+        db.set_delay_calibrator(
+            field["target_name"], sas_id, source, phase_score, amp_score
+        )
     except Exception:
         db.set_status_failed(field["target_name"], "vlbi_delay", field["sas_id_target"])
         raise
