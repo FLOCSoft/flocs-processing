@@ -1,0 +1,37 @@
+name: Ruff format
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ruff-format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ruff
+        run: python -m pip install ruff==0.5.7
+
+      - name: Check changed Python files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          mapfile -d '' -t files < <(
+            git diff --name-only -z --diff-filter=ACMR \
+              "$BASE_SHA...$HEAD_SHA" -- ':(glob)**/*.py'
+          )
+          if ((${#files[@]} == 0)); then
+            exit 0
+          fi
+          ruff format --check "${files[@]}"
