@@ -197,11 +197,19 @@ def run_linc_calibrator_cwltool(field, calibrator_field: int, db: FlocsDB):
                 if "Submitted batch job" in line:
                     jobid = line.strip().split()[-1]
         else:
-            db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"],
+                f"calibrator{calibrator_field}",
+                field["sas_id_target"],
+            )
             raise RuntimeError("Failed to submit job.")
 
         if not jobid:
-            db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"],
+                f"calibrator{calibrator_field}",
+                field["sas_id_target"],
+            )
             raise RuntimeError("Failed to retrieve job id")
         else:
             while True:
@@ -224,7 +232,11 @@ def run_linc_calibrator_cwltool(field, calibrator_field: int, db: FlocsDB):
                     or ("TIMEOUT" in status)
                     or ("CANCELLED" in status)
                 ):
-                    db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+                    db.set_status_failed(
+                        field["target_name"],
+                        f"calibrator{calibrator_field}",
+                        field["sas_id_target"],
+                    )
                     raise RuntimeError(
                         f"LINC calibrator for {field['target_name']} {field['sas_id_target']} failed."
                     )
@@ -276,7 +288,11 @@ def run_linc_calibrator_toil(field, calibrator_field: int, db: FlocsDB):
                 field["sas_id_target"],
             )
         else:
-            db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"],
+                f"calibrator{calibrator_field}",
+                field["sas_id_target"],
+            )
             raise RuntimeError
 
 
@@ -432,7 +448,7 @@ def record_delay_calibrator(field: dict, db: FlocsDB, outdir: str):
         run = get_most_recent_run(outdir, f"L{sas_id}_", "VLBI_delay-calibration")
         validation = run / "results_VLBI_delay-calibration" / "validation_solutions.csv"
         if not validation.is_file():
-            raise AirflowFailException(f"Missing delay validation CSV: {validation}.")
+            raise FileNotFoundError(f"Missing delay validation CSV: {validation}.")
 
         with validation.open(newline="") as stream:
             reader = csv.DictReader(stream, strict=True)
@@ -440,43 +456,31 @@ def record_delay_calibrator(field: dict, db: FlocsDB, outdir: str):
             rows = list(reader)
 
         if len(rows) != 1:
-            raise AirflowFailException(
-                f"Expected one row in {validation}, found {len(rows)}."
-            )
+            raise RuntimeError(f"Expected one row in {validation}, found {len(rows)}.")
         row = rows[0]
         missing = {"source_id", "phase_score", "amp_score"} - row.keys()
         if missing:
             columns = ", ".join(sorted(missing))
-            raise AirflowFailException(f"Missing columns in {validation}: {columns}.")
+            raise ValueError(f"Missing columns in {validation}: {columns}.")
         source = (row["source_id"] or "").strip()
         if not source:
-            raise AirflowFailException(f"Missing source_id in {validation}.")
+            raise ValueError(f"Missing source_id in {validation}.")
 
         scores = []
         for key in ("phase_score", "amp_score"):
             value = row[key]
-            if key == "amp_score" and value is not None and not value.strip():
-                print(f"Warning: no amplitude score for {source} in {validation}.")
-                scores.append(None)
-                continue
-            error = (
-                f"Expected a finite {key} for {source} in {validation}, got {value!r}."
-            )
-            try:
-                score = float(value or "")
-            except ValueError as exc:
-                raise AirflowFailException(error) from exc
+            score = float(value or "")
             if not math.isfinite(score):
-                raise AirflowFailException(error)
+                raise ValueError(f"Encountered non-finite solution score for {value}.")
             scores.append(score)
 
         phase_score, amp_score = scores
         db.set_delay_calibrator(
             field["target_name"], sas_id, source, phase_score, amp_score
         )
-    except Exception:
+    except Exception as e:
         db.set_status_failed(field["target_name"], "vlbi_delay", field["sas_id_target"])
-        raise
+        raise AirflowFailException(str(e)) from e
 
 
 def run_pilot_delay_cwltool(field, db: FlocsDB, mode="widefield"):
@@ -734,7 +738,9 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
                     field["target_name"], "vlbi_delay", field["sas_id_target"]
                 )
         else:
-            db.set_status_failed(field["target_name"], "vlbi_delay", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"], "vlbi_delay", field["sas_id_target"]
+            )
             raise RuntimeError
 
 
@@ -1634,7 +1640,9 @@ def launch_ddf_pipeline(
             raise ValueError("A rundir must be supplied when restarting DDF-pipeline.")
         rundir = pathlib.Path(rundir).expanduser().resolve()
         if not rundir.is_dir():
-            raise NotADirectoryError(f"DDF-pipeline restart directory does not exist: {rundir}")
+            raise NotADirectoryError(
+                f"DDF-pipeline restart directory does not exist: {rundir}"
+            )
 
     cmd = [
         "flocs-run",
