@@ -227,6 +227,15 @@ class FlocsDB:
                     f"updated {cursor.rowcount}."
                 )
 
+    def set_delay_calibrator(self, name, target, source, phase_score, amp_score):
+        with sqlite3.connect(self.DATABASE) as db:
+            cursor = db.execute(
+                f"update {self.TABLE_NAME} set selected_delay_calibrator=?, delay_calibrator_phase_score=?, delay_calibrator_amp_score=?, last_updated_at=? where target_name==? and sas_id_target==?",
+                (source, phase_score, amp_score, datetime.now(timezone.utc).isoformat(), name, target),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(f"Expected one field {name}, target {target}; updated {cursor.rowcount}.")
+
     def set_final_calibrator(self, name, target, final_cal):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()

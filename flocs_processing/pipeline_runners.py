@@ -1,4 +1,6 @@
 import configparser
+import csv
+import math
 import os
 import pathlib
 import re
@@ -62,6 +64,15 @@ def get_most_recent_run(searchpath: str, sas_id: str, pipeline: str) -> pathlib.
     except IndexError:
         print(f"No {pipeline} run for {sas_id} found")
         raise RuntimeError(f"No {pipeline} run for {sas_id} found")
+
+
+def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
+    run = get_most_recent_run(outdir, f"L{sas_id}_", "VLBI_delay-calibration")
+    results = run / "results_VLBI_delay-calibration"
+    solutions = list(results.glob("merged*selfcalcycle???_linearfulljones*.h5"))
+    if len(solutions) != 1:
+        raise AirflowFailException(f"Expected one final delay solution in {results}.")
+    return solutions[0]
 
 
 def _ddf_pipeline_log_paths(field) -> tuple[pathlib.Path, pathlib.Path]:
@@ -186,11 +197,19 @@ def run_linc_calibrator_cwltool(field, calibrator_field: int, db: FlocsDB):
                 if "Submitted batch job" in line:
                     jobid = line.strip().split()[-1]
         else:
-            db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"],
+                f"calibrator{calibrator_field}",
+                field["sas_id_target"],
+            )
             raise RuntimeError("Failed to submit job.")
 
         if not jobid:
-            db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"],
+                f"calibrator{calibrator_field}",
+                field["sas_id_target"],
+            )
             raise RuntimeError("Failed to retrieve job id")
         else:
             while True:
@@ -213,7 +232,11 @@ def run_linc_calibrator_cwltool(field, calibrator_field: int, db: FlocsDB):
                     or ("TIMEOUT" in status)
                     or ("CANCELLED" in status)
                 ):
-                    db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+                    db.set_status_failed(
+                        field["target_name"],
+                        f"calibrator{calibrator_field}",
+                        field["sas_id_target"],
+                    )
                     raise RuntimeError(
                         f"LINC calibrator for {field['target_name']} {field['sas_id_target']} failed."
                     )
@@ -265,7 +288,11 @@ def run_linc_calibrator_toil(field, calibrator_field: int, db: FlocsDB):
                 field["sas_id_target"],
             )
         else:
-            db.set_status_failed(field["target_name"], f"calibrator{calibrator_field}", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"],
+                f"calibrator{calibrator_field}",
+                field["sas_id_target"],
+            )
             raise RuntimeError
 
 
@@ -415,6 +442,47 @@ def run_linc_target_toil(field, db: FlocsDB):
             raise RuntimeError
 
 
+def record_delay_calibrator(field: dict, db: FlocsDB, outdir: str):
+    try:
+        sas_id = field["sas_id_target"]
+        run = get_most_recent_run(outdir, f"L{sas_id}_", "VLBI_delay-calibration")
+        validation = run / "results_VLBI_delay-calibration" / "validation_solutions.csv"
+        if not validation.is_file():
+            raise FileNotFoundError(f"Missing delay validation CSV: {validation}.")
+
+        with validation.open(newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+            rows = list(reader)
+
+        if len(rows) != 1:
+            raise RuntimeError(f"Expected one row in {validation}, found {len(rows)}.")
+        row = rows[0]
+        missing = {"source_id", "phase_score", "amp_score"} - row.keys()
+        if missing:
+            columns = ", ".join(sorted(missing))
+            raise ValueError(f"Missing columns in {validation}: {columns}.")
+        source = (row["source_id"] or "").strip()
+        if not source:
+            raise ValueError(f"Missing source_id in {validation}.")
+
+        scores = []
+        for key in ("phase_score", "amp_score"):
+            value = row[key]
+            score = float(value or "")
+            if not math.isfinite(score):
+                raise ValueError(f"Encountered non-finite solution score for {value}.")
+            scores.append(score)
+
+        phase_score, amp_score = scores
+        db.set_delay_calibrator(
+            field["target_name"], sas_id, source, phase_score, amp_score
+        )
+    except Exception as e:
+        db.set_status_failed(field["target_name"], "vlbi_delay", field["sas_id_target"])
+        raise AirflowFailException(str(e)) from e
+
+
 def run_pilot_delay_cwltool(field, db: FlocsDB, mode="widefield"):
     print(
         f"Processing delay calibration for {field['target_name']} {field['sas_id_target']}"
@@ -518,6 +586,7 @@ def run_pilot_delay_cwltool(field, db: FlocsDB, mode="widefield"):
                 if (status == "RUNNING") or (status == "PENDING"):
                     time.sleep(60)
                 elif status == "COMPLETED":
+                    record_delay_calibrator(field, db, outdir)
                     if NEEDS_MANUAL_APPROVAL_DELAY:
                         db.set_status_await_approval(
                             field["target_name"], "vlbi_delay", field["sas_id_target"]
@@ -659,6 +728,7 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
                 success = True
 
         if success:
+            record_delay_calibrator(field, db, outdir)
             if NEEDS_MANUAL_APPROVAL_DELAY:
                 db.set_status_await_approval(
                     field["target_name"], "vlbi_delay", field["sas_id_target"]
@@ -668,7 +738,9 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
                     field["target_name"], "vlbi_delay", field["sas_id_target"]
                 )
         else:
-            db.set_status_failed(field["target_name"], "vlbi_delay", field["sas_id_target"])
+            db.set_status_failed(
+                field["target_name"], "vlbi_delay", field["sas_id_target"]
+            )
             raise RuntimeError
 
 
@@ -688,9 +760,7 @@ def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
         target_ms_path = target_path / "results_LINC_target" / "results"
         print(f"Using LINC target run: {target_path}")
 
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[0]
+        sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {sols}")
 
         source_cat = os.path.join(DATA_DIR, field["target_name"], "vlbi_target.csv")
@@ -792,9 +862,7 @@ def run_pilot_ddcal_toil(field, db: FlocsDB, mode: str = "widefield"):
         target_ms_path = target_path / "results_LINC_target" / "results"
         print(f"Using LINC target run: {target_path}")
 
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[0]
+        sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {sols}")
 
         source_cat = os.path.join(DATA_DIR, field["target_name"], "vlbi_target.csv")
@@ -1267,11 +1335,7 @@ def run_prepare_ddf_subtract(field, db: FlocsDB):
         print(
             "No MSes found in delay-calibration output, will apply delay solutions to LINC."
         )
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        delay_sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[
-            0
-        ]
+        delay_sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {delay_sols}")
 
         linc_path = get_most_recent_run(outdir, field["sas_id_target"], "LINC_target")
@@ -1370,11 +1434,7 @@ def run_prepare_ddf(field, db: FlocsDB):
         print(
             "No MSes found in delay-calibration output, will apply delay solutions to LINC."
         )
-        sols_path = get_most_recent_run(outdir, field["sas_id_target"], "VLBI_delay")
-        sols_path = sols_path / "results_VLBI_delay-calibration"
-        delay_sols = list(sols_path.glob("merged*selfcalcycle???_linearfulljones*.h5"))[
-            0
-        ]
+        delay_sols = get_delay_solution(outdir, field["sas_id_target"])
         print(f"Using PILOT delay calibration solutions: {delay_sols}")
 
         linc_path = get_most_recent_run(outdir, field["sas_id_target"], "LINC_target")
@@ -1580,7 +1640,9 @@ def launch_ddf_pipeline(
             raise ValueError("A rundir must be supplied when restarting DDF-pipeline.")
         rundir = pathlib.Path(rundir).expanduser().resolve()
         if not rundir.is_dir():
-            raise NotADirectoryError(f"DDF-pipeline restart directory does not exist: {rundir}")
+            raise NotADirectoryError(
+                f"DDF-pipeline restart directory does not exist: {rundir}"
+            )
 
     cmd = [
         "flocs-run",
