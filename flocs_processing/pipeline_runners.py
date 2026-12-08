@@ -99,7 +99,7 @@ def read_validation_scores(path: pathlib.Path) -> dict[str, list[float | None]]:
 
 
 def get_dd_calibrator_scores(
-    results: pathlib.Path,
+    validation: pathlib.Path,
 ) -> tuple[
     int,
     float | None,
@@ -110,13 +110,7 @@ def get_dd_calibrator_scores(
     float | None,
 ]:
     """Return the accepted DD count and min, max and median phase and amplitude scores."""
-    try:
-        scores = read_validation_scores(results / "validation.csv")
-    except FileNotFoundError:
-        # PILOT can omit validation.csv when there are no individual solutions.
-        if any(solution.name != "merged.h5" for solution in results.glob("*.h5")):
-            raise
-        scores = {}
+    scores = read_validation_scores(validation)
 
     phase_scores = [phase for phase, _ in scores.values() if phase is not None]
     phase_min = min(phase_scores, default=None)
@@ -800,11 +794,19 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
             raise RuntimeError
 
 
-def record_dd_calibrators(field: dict, db: FlocsDB, outdir: str):
+def record_dd_calibrators(field: dict, db: FlocsDB, outdir: str, mode: str):
     try:
         run = get_most_recent_run(
             outdir, f"L{field['sas_id_target']}_", "VLBI_dd-calibration"
         )
+        validation = run / "results_VLBI_dd-calibration" / "validation.csv"
+        try:
+            scores = get_dd_calibrator_scores(validation)
+        except FileNotFoundError:
+            if mode != "single_target":
+                raise
+            scores = (0, None, None, None, None, None, None)
+
         (
             n_dd_calibrators,
             phase_min,
@@ -813,7 +815,7 @@ def record_dd_calibrators(field: dict, db: FlocsDB, outdir: str):
             amp_min,
             amp_max,
             amp_median,
-        ) = get_dd_calibrator_scores(run / "results_VLBI_dd-calibration")
+        ) = scores
         db.set_dd_calibrator_scores(
             name=field["target_name"],
             target=field["sas_id_target"],
@@ -918,7 +920,7 @@ def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
                 if (status == "RUNNING") or (status == "PENDING"):
                     time.sleep(60)
                 elif status == "COMPLETED":
-                    record_dd_calibrators(field, db, outdir)
+                    record_dd_calibrators(field, db, outdir, mode=mode)
                     db.set_status_finished(
                         field["target_name"], "vlbi_dd", field["sas_id_target"]
                     )
@@ -1043,7 +1045,7 @@ def run_pilot_ddcal_toil(field, db: FlocsDB, mode: str = "widefield"):
             if pattern.search(f_err.read()):
                 success = True
         if success:
-            record_dd_calibrators(field, db, outdir)
+            record_dd_calibrators(field, db, outdir, mode=mode)
             db.set_status_finished(
                 field["target_name"], "vlbi_dd", field["sas_id_target"]
             )
