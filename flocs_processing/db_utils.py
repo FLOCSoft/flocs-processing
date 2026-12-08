@@ -236,6 +236,44 @@ class FlocsDB:
             if cursor.rowcount != 1:
                 raise LookupError(f"Expected one field {name}, target {target}; updated {cursor.rowcount}.")
 
+    def set_dd_calibrator_scores(
+        self,
+        name: str,
+        target: str,
+        n_dd_calibrators: int,
+        phase_min: float | None,
+        phase_max: float | None,
+        phase_median: float | None,
+        amp_min: float | None,
+        amp_max: float | None,
+        amp_median: float | None,
+    ):
+        with sqlite3.connect(self.DATABASE) as db:
+            cursor = db.execute(
+                f"""UPDATE {self.TABLE_NAME} SET n_dd_calibrators=?,
+                    dd_calibrator_phase_score_min=?, dd_calibrator_phase_score_max=?,
+                    dd_calibrator_phase_score_median=?, dd_calibrator_amp_score_min=?,
+                    dd_calibrator_amp_score_max=?, dd_calibrator_amp_score_median=?,
+                    last_updated_at=? WHERE target_name=? AND sas_id_target=?""",
+                (
+                    n_dd_calibrators,
+                    phase_min,
+                    phase_max,
+                    phase_median,
+                    amp_min,
+                    amp_max,
+                    amp_median,
+                    datetime.now(timezone.utc).isoformat(),
+                    name,
+                    target,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(
+                    f"Could not save DD scores for field {name} (SAS ID {target}): "
+                    f"expected one database row, found {cursor.rowcount}."
+                )
+
     def set_final_calibrator(self, name, target, final_cal):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()

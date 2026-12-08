@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shlex
+import statistics
 import subprocess
 import time
 
@@ -73,6 +74,55 @@ def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
     if len(solutions) != 1:
         raise AirflowFailException(f"Expected one final delay solution in {results}.")
     return solutions[0]
+
+
+def read_validation_scores(path: pathlib.Path) -> dict[str, list[float | None]]:
+    """Read scores for sources that passed DD validation."""
+    with path.open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+        rows = list(reader)
+    rows = [
+        row
+        for row in rows
+        if row["accept_image"].lower() == "true"
+        and row["accept_solutions"].lower() == "true"
+    ]
+    scores = {}
+    for row in rows:
+        values = []
+        for key in ("phase_score", "amp_score"):
+            value = float(row[key]) if row.get(key) else None
+            values.append(value if value is not None and math.isfinite(value) else None)
+        scores[row["source_id"]] = values
+    return scores
+
+
+def get_dd_calibrator_scores(
+    validation: pathlib.Path,
+) -> tuple[
+    int,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+]:
+    """Return the accepted DD count and min, max and median phase and amplitude scores."""
+    scores = read_validation_scores(validation)
+
+    phase_scores = [phase for phase, _ in scores.values() if phase is not None]
+    phase_min = min(phase_scores, default=None)
+    phase_max = max(phase_scores, default=None)
+    phase_median = statistics.median(phase_scores) if phase_scores else None
+
+    amp_scores = [amp for _, amp in scores.values() if amp is not None]
+    amp_min = min(amp_scores, default=None)
+    amp_max = max(amp_scores, default=None)
+    amp_median = statistics.median(amp_scores) if amp_scores else None
+
+    return len(scores), phase_min, phase_max, phase_median, amp_min, amp_max, amp_median
 
 
 def _ddf_pipeline_log_paths(field) -> tuple[pathlib.Path, pathlib.Path]:
@@ -744,6 +794,44 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
             raise RuntimeError
 
 
+def record_dd_calibrators(field: dict, db: FlocsDB, outdir: str, mode: str):
+    try:
+        run = get_most_recent_run(
+            outdir, f"L{field['sas_id_target']}_", "VLBI_dd-calibration"
+        )
+        validation = run / "results_VLBI_dd-calibration" / "validation.csv"
+        try:
+            scores = get_dd_calibrator_scores(validation)
+        except FileNotFoundError:
+            if mode != "single_target":
+                raise
+            scores = (0, None, None, None, None, None, None)
+
+        (
+            n_dd_calibrators,
+            phase_min,
+            phase_max,
+            phase_median,
+            amp_min,
+            amp_max,
+            amp_median,
+        ) = scores
+        db.set_dd_calibrator_scores(
+            name=field["target_name"],
+            target=field["sas_id_target"],
+            n_dd_calibrators=n_dd_calibrators,
+            phase_min=phase_min,
+            phase_max=phase_max,
+            phase_median=phase_median,
+            amp_min=amp_min,
+            amp_max=amp_max,
+            amp_median=amp_median,
+        )
+    except Exception:
+        db.set_status_failed(field["target_name"], "vlbi_dd", field["sas_id_target"])
+        raise
+
+
 def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
     print(
         f"Processing ILT dd calibration for {field['target_name']} {field['sas_id_target']}"
@@ -832,6 +920,7 @@ def run_pilot_ddcal_cwltool(field, db: FlocsDB, mode="widefield"):
                 if (status == "RUNNING") or (status == "PENDING"):
                     time.sleep(60)
                 elif status == "COMPLETED":
+                    record_dd_calibrators(field, db, outdir, mode=mode)
                     db.set_status_finished(
                         field["target_name"], "vlbi_dd", field["sas_id_target"]
                     )
@@ -956,6 +1045,7 @@ def run_pilot_ddcal_toil(field, db: FlocsDB, mode: str = "widefield"):
             if pattern.search(f_err.read()):
                 success = True
         if success:
+            record_dd_calibrators(field, db, outdir, mode=mode)
             db.set_status_finished(
                 field["target_name"], "vlbi_dd", field["sas_id_target"]
             )
