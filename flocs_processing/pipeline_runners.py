@@ -76,12 +76,7 @@ def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
     return solutions[0]
 
 
-def get_solution_source(solution: pathlib.Path) -> str:
-    source = re.search(r"ILTJ\d{6}\.\d{2}[+\-]\d{6}\.\d{1}", solution.name)
-    return source.group(0) if source else solution.name.removeprefix("select_")
-
-
-def read_validation_scores(path: pathlib.Path) -> dict:
+def read_validation_scores(path: pathlib.Path) -> dict[str, list[float | None]]:
     """Read scores for sources that passed DD validation."""
     with path.open(newline="") as stream:
         reader = csv.DictReader(stream)
@@ -103,18 +98,37 @@ def read_validation_scores(path: pathlib.Path) -> dict:
     return scores
 
 
-def get_dd_calibrator_scores(results: pathlib.Path) -> tuple:
-    """Summarise the final individual calibration solutions exported by PILOT."""
-    sources = {get_solution_source(solution) for solution in results.glob("*.h5")
-               if solution.name != "merged.h5"}
-    scores = read_validation_scores(results / "validation.csv") if sources else {}
+def get_dd_calibrator_scores(
+    results: pathlib.Path,
+) -> tuple[
+    int,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+]:
+    """Return the accepted DD count and min, max and median phase and amplitude scores."""
+    try:
+        scores = read_validation_scores(results / "validation.csv")
+    except FileNotFoundError:
+        # PILOT can omit validation.csv when there are no individual solutions.
+        if any(solution.name != "merged.h5" for solution in results.glob("*.h5")):
+            raise
+        scores = {}
 
-    summary = []
-    for index in (0, 1):  # phase, then amplitude
-        measured = [scores[source][index] for source in sources if scores[source][index] is not None]
-        summary.extend((min(measured), max(measured), statistics.median(measured))
-                       if measured else (None, None, None))
-    return (len(sources), *summary)
+    phase_scores = [phase for phase, _ in scores.values() if phase is not None]
+    phase_min = min(phase_scores, default=None)
+    phase_max = max(phase_scores, default=None)
+    phase_median = statistics.median(phase_scores) if phase_scores else None
+
+    amp_scores = [amp for _, amp in scores.values() if amp is not None]
+    amp_min = min(amp_scores, default=None)
+    amp_max = max(amp_scores, default=None)
+    amp_median = statistics.median(amp_scores) if amp_scores else None
+
+    return len(scores), phase_min, phase_max, phase_median, amp_min, amp_max, amp_median
 
 
 def _ddf_pipeline_log_paths(field) -> tuple[pathlib.Path, pathlib.Path]:
@@ -786,11 +800,31 @@ def run_pilot_delay_toil(field, db: FlocsDB, mode="widefield"):
             raise RuntimeError
 
 
-def record_dd_calibrators(field, db: FlocsDB, outdir):
+def record_dd_calibrators(field: dict, db: FlocsDB, outdir: str):
     try:
-        run = get_most_recent_run(outdir, f"L{field['sas_id_target']}_", "VLBI_dd-calibration")
-        scores = get_dd_calibrator_scores(run / "results_VLBI_dd-calibration")
-        db.set_dd_calibrator_scores(field["target_name"], field["sas_id_target"], *scores)
+        run = get_most_recent_run(
+            outdir, f"L{field['sas_id_target']}_", "VLBI_dd-calibration"
+        )
+        (
+            n_dd_calibrators,
+            phase_min,
+            phase_max,
+            phase_median,
+            amp_min,
+            amp_max,
+            amp_median,
+        ) = get_dd_calibrator_scores(run / "results_VLBI_dd-calibration")
+        db.set_dd_calibrator_scores(
+            name=field["target_name"],
+            target=field["sas_id_target"],
+            n_dd_calibrators=n_dd_calibrators,
+            phase_min=phase_min,
+            phase_max=phase_max,
+            phase_median=phase_median,
+            amp_min=amp_min,
+            amp_max=amp_max,
+            amp_median=amp_median,
+        )
     except Exception:
         db.set_status_failed(field["target_name"], "vlbi_dd", field["sas_id_target"])
         raise
