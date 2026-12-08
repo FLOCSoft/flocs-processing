@@ -205,7 +205,12 @@ class FlocsDB:
             cursor = db.cursor()
             cursor.execute(
                 f"update {self.TABLE_NAME} set downloaded=1, number_subbands_downloaded=COALESCE(?, number_subbands_downloaded), last_updated_at=? where target_name==? and sas_id_target==?",
-                (number_subbands_downloaded, datetime.now(timezone.utc).isoformat(), name, target),
+                (
+                    number_subbands_downloaded,
+                    datetime.now(timezone.utc).isoformat(),
+                    name,
+                    target,
+                ),
             )
 
     def update_target_sas_id(self, old_sas_id: str, new_sas_id: str):
@@ -231,10 +236,19 @@ class FlocsDB:
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.execute(
                 f"update {self.TABLE_NAME} set selected_delay_calibrator=?, delay_calibrator_phase_score=?, delay_calibrator_amp_score=?, last_updated_at=? where target_name==? and sas_id_target==?",
-                (source, phase_score, amp_score, datetime.now(timezone.utc).isoformat(), name, target),
+                (
+                    source,
+                    phase_score,
+                    amp_score,
+                    datetime.now(timezone.utc).isoformat(),
+                    name,
+                    target,
+                ),
             )
             if cursor.rowcount != 1:
-                raise LookupError(f"Expected one field {name}, target {target}; updated {cursor.rowcount}.")
+                raise LookupError(
+                    f"Expected one field {name}, target {target}; updated {cursor.rowcount}."
+                )
 
     def set_dd_calibrator_scores(
         self,

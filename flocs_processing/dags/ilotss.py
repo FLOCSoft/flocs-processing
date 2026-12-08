@@ -152,7 +152,9 @@ def ilotss():
         obsid = str(conf.get("sas_id_target") or "")
         rows = CURRENT_DB.get_db_columns(obsid, intent="vlbi-widefield")
         if obsid and not rows:
-            raise AirflowFailException(f"Requested target {obsid} is not in the processing database.")
+            raise AirflowFailException(
+                f"Requested target {obsid} is not in the processing database."
+            )
         field = None
         for dbrow in rows:
             is_processing = False
@@ -171,7 +173,9 @@ def ilotss():
                 break
         if not field:
             if obsid:
-                raise AirflowFailException(f"Requested target {obsid} is already downloading or processing.")
+                raise AirflowFailException(
+                    f"Requested target {obsid} is already downloading or processing."
+                )
             raise AirflowSkipException("No unprocessed fields found.")
         if conf.get("target_name") and field["target_name"] != conf["target_name"]:
             raise AirflowFailException("Requested target name and SAS ID do not match.")
@@ -198,7 +202,9 @@ def ilotss():
         obsid = str(conf.get("sas_id_target") or "")
         fields = CURRENT_DB.get_db_columns(obsid, intent="vlbi-widefield")
         if obsid and not fields:
-            raise AirflowFailException(f"Requested target {obsid} is not in the processing database.")
+            raise AirflowFailException(
+                f"Requested target {obsid} is not in the processing database."
+            )
         return bool(fields)
 
     @task
@@ -397,7 +403,10 @@ def ilotss():
                         * len(get_surls_requested(stage_id_target))
                     ):
                         target_staged = True
-                    elif target_status in (STAGING_STATUS.success, STAGING_STATUS.partial_success):
+                    elif target_status in (
+                        STAGING_STATUS.success,
+                        STAGING_STATUS.partial_success,
+                    ):
                         CURRENT_DB.set_field_failed(
                             field["target_name"], field["sas_id_target"]
                         )
@@ -434,7 +443,9 @@ def ilotss():
                         list(pathlib.Path(target_full_path).glob("*.MS"))
                     )
                     CURRENT_DB.set_field_downloaded(
-                        field["target_name"], field["sas_id_target"], num_downloaded_targ
+                        field["target_name"],
+                        field["sas_id_target"],
+                        num_downloaded_targ,
                     )
                     CURRENT_DB.set_field_processing(
                         field["target_name"], field["sas_id_target"]

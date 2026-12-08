@@ -93,10 +93,16 @@ def create_database(
     dbstr += f", status_ddf smallint default {PIPELINE_STATUS.nothing.value}"
     dbstr += f", status_vlbi_delay smallint default {PIPELINE_STATUS.nothing.value}"
     dbstr += f", status_vlbi_dd smallint default {PIPELINE_STATUS.nothing.value}"
-    dbstr += f", status_vlbi_ddf_subtract smallint default {PIPELINE_STATUS.nothing.value}"
+    dbstr += (
+        f", status_vlbi_ddf_subtract smallint default {PIPELINE_STATUS.nothing.value}"
+    )
     dbstr += f", status_vlbi_intermediate_img smallint default {PIPELINE_STATUS.nothing.value}"
-    dbstr += f", status_vlbi_facet_subtract smallint default {PIPELINE_STATUS.nothing.value}"
-    dbstr += f", status_vlbi_facet_imaging smallint default {PIPELINE_STATUS.nothing.value}"
+    dbstr += (
+        f", status_vlbi_facet_subtract smallint default {PIPELINE_STATUS.nothing.value}"
+    )
+    dbstr += (
+        f", status_vlbi_facet_imaging smallint default {PIPELINE_STATUS.nothing.value}"
+    )
     dbstr += """,
         project_code TEXT,
         observation_date TEXT,
@@ -160,7 +166,9 @@ def get_lta_metadata(
         try:
             lookup.find_observation_by_sasid("ALL", sas_id_target)
         except SystemExit as error:
-            raise LookupError(f"No LTA metadata found for target {sas_id_target}.") from error
+            raise LookupError(
+                f"No LTA metadata found for target {sas_id_target}."
+            ) from error
         observation = lookup.target
         products = CorrelatedDataProduct.isValid == 1
         if str(lookup.obsid) == str(sas_id_target):
@@ -173,16 +181,30 @@ def get_lta_metadata(
             products &= CorrelatedDataProduct.maximumFrequency <= maxfreq
         products = list(products)
         pointings = list(observation.subArrayPointings)
-        named = [pointing for pointing in pointings if pointing.targetName == field_name]
+        named = [
+            pointing for pointing in pointings if pointing.targetName == field_name
+        ]
         if named:
             pointings = named
-        sapids = {product.subArrayPointing.subArrayPointingIdentifier for product in products}
-        pointings = [pointing for pointing in pointings if pointing.subArrayPointingIdentifier in sapids]
+        sapids = {
+            product.subArrayPointing.subArrayPointingIdentifier for product in products
+        }
+        pointings = [
+            pointing
+            for pointing in pointings
+            if pointing.subArrayPointingIdentifier in sapids
+        ]
         if len(pointings) != 1:
-            raise ValueError(f"Cannot identify a unique beam for {field_name}, target {sas_id_target}.")
+            raise ValueError(
+                f"Cannot identify a unique beam for {field_name}, target {sas_id_target}."
+            )
         pointing = pointings[0]
-        products = [product for product in products
-                    if product.subArrayPointing.subArrayPointingIdentifier == pointing.subArrayPointingIdentifier]
+        products = [
+            product
+            for product in products
+            if product.subArrayPointing.subArrayPointingIdentifier
+            == pointing.subArrayPointingIdentifier
+        ]
         widths = {product.channelWidth for product in products}
         intervals = {product.integrationInterval for product in products}
         coordinates = pointing.pointing
@@ -190,8 +212,12 @@ def get_lta_metadata(
         duration = observation.duration
         return {
             "project_code": lookup.project,
-            "pointing_ra_deg": coordinates.rightAscension if coordinates is not None else None,
-            "pointing_dec_deg": coordinates.declination if coordinates is not None else None,
+            "pointing_ra_deg": coordinates.rightAscension
+            if coordinates is not None
+            else None,
+            "pointing_dec_deg": coordinates.declination
+            if coordinates is not None
+            else None,
             "number_subbands_requested": len({product.subband for product in products}),
             "freq_min_mhz": min(product.minimumFrequency for product in products),
             "freq_max_mhz": max(product.maximumFrequency for product in products),
@@ -207,7 +233,9 @@ def get_lta_metadata(
     except oracledb.OperationalError as error:
         (error_obj,) = error.args
         if error_obj.full_code == "DPY-6005":
-            logger.warning("Cannot connect to the LTA; adding field without archive metadata.")
+            logger.warning(
+                "Cannot connect to the LTA; adding field without archive metadata."
+            )
             return {}
         raise
 
@@ -236,9 +264,7 @@ def add_field(
     pipelines: Annotated[
         str, Parameter(help="Pipelines this field needs to be processed with.")
     ] = "",
-    offline: Annotated[
-        bool, Parameter(help="Skip the LTA metadata lookup.")
-    ] = False,
+    offline: Annotated[bool, Parameter(help="Skip the LTA metadata lookup.")] = False,
     freq_min_mhz: Annotated[
         Optional[float], Parameter(help="Minimum target frequency in MHz.")
     ] = None,
@@ -246,8 +272,14 @@ def add_field(
         Optional[float], Parameter(help="Maximum target frequency in MHz.")
     ] = None,
 ):
-    if freq_min_mhz is not None and freq_max_mhz is not None and freq_min_mhz >= freq_max_mhz:
-        raise ValueError("Minimum target frequency must be below maximum target frequency.")
+    if (
+        freq_min_mhz is not None
+        and freq_max_mhz is not None
+        and freq_min_mhz >= freq_max_mhz
+    ):
+        raise ValueError(
+            "Minimum target frequency must be below maximum target frequency."
+        )
     if not pipelines and intent == "vlbi-widefield":
         pipelines = "linc,ddf-pipeline,vlbi-delay-widefield"
     elif not pipelines and intent == "vlbi-single-target":
@@ -272,10 +304,13 @@ def add_field(
     if len(sas_id_calibrators) == 2:
         dbstr += f"'{sas_id_calibrators[0]}', '{sas_id_calibrators[1]}', "
     dbstr += f"'{sas_id_target}', "
-    dbstr += ", ".join(
-        "NULL" if value is None else "'" + str(value).replace("'", "''") + "'"
-        for value in metadata.values()
-    ) + ")"
+    dbstr += (
+        ", ".join(
+            "NULL" if value is None else "'" + str(value).replace("'", "''") + "'"
+            for value in metadata.values()
+        )
+        + ")"
+    )
 
     cmd = ["sqlite3", dbname, dbstr]
     print(f"Adding field {field_name} to {table_name} via: {' '.join(cmd)}")
