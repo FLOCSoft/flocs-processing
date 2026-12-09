@@ -255,24 +255,6 @@ class FlocsDB:
                     f"updated {cursor.rowcount}."
                 )
 
-    def set_delay_calibrator(self, name, target, source, phase_score, amp_score):
-        with sqlite3.connect(self.DATABASE) as db:
-            cursor = db.execute(
-                f"update {self.TABLE_NAME} set selected_delay_calibrator=?, delay_calibrator_phase_score=?, delay_calibrator_amp_score=?, last_updated_at=? where target_name==? and sas_id_target==?",
-                (
-                    source,
-                    phase_score,
-                    amp_score,
-                    datetime.now(timezone.utc).isoformat(),
-                    name,
-                    target,
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise LookupError(
-                    f"Expected one field {name}, target {target}; updated {cursor.rowcount}."
-                )
-
     def record_delay_calibrator(self, field: dict, validation_catalogue: pathlib.Path):
         sas_id = field["sas_id_target"]
         if not validation_catalogue.is_file():
@@ -307,46 +289,21 @@ class FlocsDB:
             scores.append(score)
 
         phase_score, amp_score = scores
-        self.set_delay_calibrator(
-            field["target_name"], sas_id, source, phase_score, amp_score
-        )
-
-    def set_dd_calibrator_scores(
-        self,
-        name: str,
-        target: str,
-        n_dd_calibrators: int,
-        phase_min: float | None,
-        phase_max: float | None,
-        phase_median: float | None,
-        amp_min: float | None,
-        amp_max: float | None,
-        amp_median: float | None,
-    ):
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.execute(
-                f"""UPDATE {self.TABLE_NAME} SET n_dd_calibrators=?,
-                    dd_calibrator_phase_score_min=?, dd_calibrator_phase_score_max=?,
-                    dd_calibrator_phase_score_median=?, dd_calibrator_amp_score_min=?,
-                    dd_calibrator_amp_score_max=?, dd_calibrator_amp_score_median=?,
-                    last_updated_at=? WHERE target_name=? AND sas_id_target=?""",
+                f"update {self.TABLE_NAME} set selected_delay_calibrator=?, delay_calibrator_phase_score=?, delay_calibrator_amp_score=?, last_updated_at=? where target_name==? and sas_id_target==?",
                 (
-                    n_dd_calibrators,
-                    phase_min,
-                    phase_max,
-                    phase_median,
-                    amp_min,
-                    amp_max,
-                    amp_median,
+                    source,
+                    phase_score,
+                    amp_score,
                     datetime.now(timezone.utc).isoformat(),
-                    name,
-                    target,
+                    field["target_name"],
+                    sas_id,
                 ),
             )
             if cursor.rowcount != 1:
                 raise LookupError(
-                    f"Could not save DD scores for field {name} (SAS ID {target}): "
-                    f"expected one database row, found {cursor.rowcount}."
+                    f"Expected one field {field['target_name']}, target {sas_id}; updated {cursor.rowcount}."
                 )
 
     def record_dd_calibrators(self, field: dict, validation: pathlib.Path, mode: str):
@@ -385,17 +342,31 @@ class FlocsDB:
         amp_max = max(amp_scores, default=None)
         amp_median = statistics.median(amp_scores) if amp_scores else None
 
-        self.set_dd_calibrator_scores(
-            name=field["target_name"],
-            target=field["sas_id_target"],
-            n_dd_calibrators=len(scores),
-            phase_min=phase_min,
-            phase_max=phase_max,
-            phase_median=phase_median,
-            amp_min=amp_min,
-            amp_max=amp_max,
-            amp_median=amp_median,
-        )
+        with sqlite3.connect(self.DATABASE) as db:
+            cursor = db.execute(
+                f"""UPDATE {self.TABLE_NAME} SET n_dd_calibrators=?,
+                    dd_calibrator_phase_score_min=?, dd_calibrator_phase_score_max=?,
+                    dd_calibrator_phase_score_median=?, dd_calibrator_amp_score_min=?,
+                    dd_calibrator_amp_score_max=?, dd_calibrator_amp_score_median=?,
+                    last_updated_at=? WHERE target_name=? AND sas_id_target=?""",
+                (
+                    len(scores),
+                    phase_min,
+                    phase_max,
+                    phase_median,
+                    amp_min,
+                    amp_max,
+                    amp_median,
+                    datetime.now(timezone.utc).isoformat(),
+                    field["target_name"],
+                    field["sas_id_target"],
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(
+                    f"Could not save DD scores for field {field['target_name']} (SAS ID {field['sas_id_target']}): "
+                    f"expected one database row, found {cursor.rowcount}."
+                )
 
     def set_final_calibrator(self, name, target, final_cal):
         with sqlite3.connect(self.DATABASE) as db:
