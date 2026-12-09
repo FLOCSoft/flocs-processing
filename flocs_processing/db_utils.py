@@ -161,7 +161,7 @@ class FlocsDB:
             )
 
     def set_field_finished(self, name, target):
-        query = f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'"
+        query = f"update {self.TABLE_NAME} set status='{FIELD_STATUS.finished.value}', last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'"
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(query, (datetime.now(timezone.utc).isoformat(),))
