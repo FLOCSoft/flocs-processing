@@ -266,8 +266,7 @@ def mean_elevation_deg(
     )
     target = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg)
 
-    # Sample the midpoint of 100 equal intervals.
-    offsets = (np.arange(100) + 0.5) * duration_s / 100
+    offsets = np.linspace(0, duration_s, 100)
     times = Time(start, scale="utc") + offsets * u.s
 
     with iers.conf.set_temp("auto_download", False):
