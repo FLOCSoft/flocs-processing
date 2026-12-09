@@ -8,9 +8,17 @@ import shlex
 import statistics
 import subprocess
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from itertools import pairwise
 
 from airflow.exceptions import AirflowFailException
 from airflow.sdk import get_current_context
+from autoPILOT.monitoring_utils.slurm import (
+    get_log_job_profiles,
+    get_resource_summary,
+    run_with_job_tracking,
+)
 from losoto.h5parm import h5parm
 
 from flocs_processing.db_utils import PIPELINE_STATUS, FlocsDB
@@ -46,6 +54,110 @@ FLUX_CALIBRATOR_TEMPLATE = parser["DEFAULT"]["FLUX_CALIBRATOR_TEMPLATE"]
 NEEDS_MANUAL_APPROVAL_DELAY = parser.getboolean(
     "DEFAULT", "NEEDS_MANUAL_APPROVAL_DELAY"
 )
+# The active launch recorder lets runners keep their existing call signatures.
+_STEP_RECORDER = ContextVar("flocs_step_recorder", default=None)
+
+
+@contextmanager
+def record_step_execution(field, identifier: str, db: FlocsDB, *, metadata=None):
+    """Record one step attempt, including failures and submitted-job resources."""
+    context = get_current_context()
+    run_id = f"{context['dag'].dag_id}:{context['run_id']}"
+    db.record_step(
+        field["sas_id_target"],
+        identifier,
+        PIPELINE_STATUS.processing.value,
+        run_id,
+        metadata={
+            "field_name": field["target_name"],
+            **(metadata or {}),
+            "airflow_task_try_number": context["ti"].try_number,
+        },
+    )
+    submitted_job_ids = []
+    logs = []
+
+    def record_job_submission(job_id: str):
+        # Save IDs as they arrive, without starting another attempt.
+        submitted_job_ids.append(job_id)
+        db.record_step(
+            field["sas_id_target"],
+            identifier,
+            PIPELINE_STATUS.processing.value,
+            run_id,
+            update_only=True,
+            execution={
+                "slurm_jobs": [{"slurm_job_id": item} for item in submitted_job_ids]
+            },
+        )
+
+    def record_launch(cmd, stdout, stderr, launch_metadata):
+        # These files have already been opened for this launch, replacing any old logs.
+        logs.extend([pathlib.Path(stdout.name), pathlib.Path(stderr.name)])
+        # Known --option value flags take their value from the following token.
+        options = dict(pairwise(shlex.split(cmd)))
+        requested = {
+            key: options[flag]
+            for flag, key in (
+                ("--slurm-account", "slurm_account"),
+                ("--slurm-queue", "slurm_partition"),
+            )
+            if flag in options
+        }
+        if "--slurm-cores" in options:
+            requested["cpu_count"] = int(options["--slurm-cores"])
+        execution = {"launch_resource_requests": requested}
+        if "--runner" in options:
+            execution["workflow_runner"] = options["--runner"]
+        db.record_step(
+            field["sas_id_target"],
+            identifier,
+            PIPELINE_STATUS.processing.value,
+            run_id,
+            update_only=True,
+            metadata=launch_metadata,
+            execution=execution,
+        )
+        return record_job_submission
+
+    # Activate recording for this step, then restore the preceding scope on exit.
+    token = _STEP_RECORDER.set(record_launch)
+    status = PIPELINE_STATUS.error.value
+    failure_message = None
+    try:
+        yield
+        status = PIPELINE_STATUS.finished.value
+    except BaseException as error:
+        failure_message = str(error) or type(error).__name__
+        raise
+    finally:
+        _STEP_RECORDER.reset(token)
+        # Recover IDs from the final logs if tracking was interrupted before reading them.
+        jobs = get_log_job_profiles(logs, known_job_ids=submitted_job_ids)
+        db.record_step(
+            field["sas_id_target"],
+            identifier,
+            status,
+            run_id,
+            metadata={"failure_message": failure_message}
+            if failure_message is not None
+            else None,
+            execution={
+                "slurm_jobs": jobs,
+                "step_resource_summary": get_resource_summary(jobs),
+            },
+        )
+
+
+def run_step_command(cmd, *, stdout, stderr, metadata=None):
+    """Use the active step to record a launch, or retain the original subprocess call."""
+    record_launch = _STEP_RECORDER.get()
+    if record_launch is None:
+        return subprocess.run(
+            cmd, shell=True, text=True, stdout=stdout, stderr=stderr, check=False
+        )
+    on_job_submitted = record_launch(cmd, stdout, stderr, metadata)
+    return run_with_job_tracking(cmd, stdout, stderr, on_job_submitted)
 
 
 def get_most_recent_run(searchpath: str, sas_id: str, pipeline: str) -> pathlib.Path:
@@ -239,7 +351,14 @@ def run_linc_calibrator_cwltool(field, calibrator_field: int, db: FlocsDB):
             "w+",
         ) as f_err,
     ):
-        proc = subprocess.run(cmd, shell=True, text=True, stdout=f_out, stderr=f_err)
+        proc = run_step_command(
+            cmd,
+            stdout=f_out,
+            stderr=f_err,
+            metadata={
+                "calibrator_sas_id": str(field[f"sas_id_calibrator{calibrator_field}"])
+            },
+        )
         jobid = None
         if not proc.returncode:
             f_out.seek(0)
@@ -324,7 +443,14 @@ def run_linc_calibrator_toil(field, calibrator_field: int, db: FlocsDB):
             "w+",
         ) as f_err,
     ):
-        proc = subprocess.run(cmd, shell=True, text=True, stdout=f_out, stderr=f_err)
+        proc = run_step_command(
+            cmd,
+            stdout=f_out,
+            stderr=f_err,
+            metadata={
+                "calibrator_sas_id": str(field[f"sas_id_calibrator{calibrator_field}"])
+            },
+        )
         success = False
         pattern = re.compile(r"Workflow.* stopped. Success: True")
         if not proc.returncode:
