@@ -132,7 +132,6 @@ class FlocsDB:
                 + status_filter
                 + " order by priority desc"
             ).fetchall()
-            print(field)
         return field
 
     def reset_field(self, name, target):
