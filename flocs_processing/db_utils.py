@@ -4,6 +4,7 @@ import functools
 import csv
 import math
 import pathlib
+import re
 import sqlite3
 import statistics
 
@@ -102,6 +103,10 @@ class FlocsDB:
             )
 
     def get_db_columns(self, obsid: str = "", intent="%"):
+        if obsid:
+            obsid_valid = re.fullmatch(r"[0-9]+", obsid)
+            if not obsid_valid:
+                raise ValueError(f"Invalid obsid {obsid} passed to DB query.")
         valid_intent = ["vlbi-widefield", "vlbi-single-target", "%"]
         if intent not in valid_intent:
             raise ValueError(
@@ -111,19 +116,23 @@ class FlocsDB:
             db.row_factory = sqlite3.Row
             cursor = db.cursor()
             columns = "*"
-            intent_filter = "" if intent == "%" else f" and intent=='{intent}'"
-            if obsid:
-                field = cursor.execute(
-                    f"select {columns} from {self.TABLE_NAME} where sas_id_target=='{obsid}'"
-                    + intent_filter
-                    + " order by priority desc"
-                ).fetchall()
+            sas_id_filter = f" where sas_id_target=='{obsid}'" if obsid else ""
+            if not obsid:
+                intent_filter = f" where intent LIKE '{intent}'"
             else:
-                field = cursor.execute(
-                    f"select {columns} from {self.TABLE_NAME} where (status=='not started' or status=='downloaded')"
-                    + intent_filter
-                    + " order by priority desc"
-                ).fetchall()
+                intent_filter = f" and intent LIKE '{intent}'"
+            status_filter = (
+                " and (status=='not started' or status=='downloaded')"
+                if not obsid
+                else ""
+            )
+            field = cursor.execute(
+                f"select {columns} from {self.TABLE_NAME}"
+                + sas_id_filter
+                + intent_filter
+                + status_filter
+                + " order by priority desc"
+            ).fetchall()
             print(field)
         return field
 
