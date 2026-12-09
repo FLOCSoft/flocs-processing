@@ -1,7 +1,11 @@
 from datetime import datetime, timezone
 from enum import Enum
 import functools
+import csv
+import math
+import pathlib
 import sqlite3
+import statistics
 
 
 class FIELD_STATUS(Enum):
@@ -260,6 +264,44 @@ class FlocsDB:
                     f"Expected one field {name}, target {target}; updated {cursor.rowcount}."
                 )
 
+    def record_delay_calibrator(self, field: dict, validation_catalogue: pathlib.Path):
+        sas_id = field["sas_id_target"]
+        if not validation_catalogue.is_file():
+            raise FileNotFoundError(
+                f"Missing delay validation_catalogue CSV: {validation_catalogue}."
+            )
+
+        with validation_catalogue.open(newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+            rows = list(reader)
+
+        if len(rows) != 1:
+            raise RuntimeError(
+                f"Expected one row in {validation_catalogue}, found {len(rows)}."
+            )
+        row = rows[0]
+        missing = {"source_id", "phase_score", "amp_score"} - row.keys()
+        if missing:
+            columns = ", ".join(sorted(missing))
+            raise ValueError(f"Missing columns in {validation_catalogue}: {columns}.")
+        source = (row["source_id"] or "").strip()
+        if not source:
+            raise ValueError(f"Missing source_id in {validation_catalogue}.")
+
+        scores = []
+        for key in ("phase_score", "amp_score"):
+            value = row[key]
+            score = float(value or "")
+            if not math.isfinite(score):
+                raise ValueError(f"Encountered non-finite solution score for {value}.")
+            scores.append(score)
+
+        phase_score, amp_score = scores
+        self.set_delay_calibrator(
+            field["target_name"], sas_id, source, phase_score, amp_score
+        )
+
     def set_dd_calibrator_scores(
         self,
         name: str,
@@ -297,6 +339,54 @@ class FlocsDB:
                     f"Could not save DD scores for field {name} (SAS ID {target}): "
                     f"expected one database row, found {cursor.rowcount}."
                 )
+
+    def record_dd_calibrators(self, field: dict, validation: pathlib.Path, mode: str):
+        try:
+            with validation.open(newline="") as stream:
+                reader = csv.DictReader(stream)
+                reader.fieldnames = [name.lower() for name in reader.fieldnames or []]
+                rows = list(reader)
+            rows = [
+                row
+                for row in rows
+                if row["accept_image"].lower() == "true"
+                and row["accept_solutions"].lower() == "true"
+            ]
+            scores = {}
+            for row in rows:
+                values = []
+                for key in ("phase_score", "amp_score"):
+                    value = float(row[key]) if row.get(key) else None
+                    values.append(
+                        value if value is not None and math.isfinite(value) else None
+                    )
+                scores[row["source_id"]] = values
+        except FileNotFoundError:
+            if mode != "single_target":
+                raise
+            scores = {}
+
+        phase_scores = [phase for phase, _ in scores.values() if phase is not None]
+        phase_min = min(phase_scores, default=None)
+        phase_max = max(phase_scores, default=None)
+        phase_median = statistics.median(phase_scores) if phase_scores else None
+
+        amp_scores = [amp for _, amp in scores.values() if amp is not None]
+        amp_min = min(amp_scores, default=None)
+        amp_max = max(amp_scores, default=None)
+        amp_median = statistics.median(amp_scores) if amp_scores else None
+
+        self.set_dd_calibrator_scores(
+            name=field["target_name"],
+            target=field["sas_id_target"],
+            n_dd_calibrators=len(scores),
+            phase_min=phase_min,
+            phase_max=phase_max,
+            phase_median=phase_median,
+            amp_min=amp_min,
+            amp_max=amp_max,
+            amp_median=amp_median,
+        )
 
     def set_final_calibrator(self, name, target, final_cal):
         with sqlite3.connect(self.DATABASE) as db:
