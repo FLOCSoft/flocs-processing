@@ -75,7 +75,8 @@ class FlocsDB:
                 f"""UPDATE {self.TABLE_NAME} SET
                     processing_start_time=CASE WHEN workflow_run_id=:run_id
                         THEN COALESCE(processing_start_time, :now) ELSE :now END,
-                    workflow_run_id=:run_id, processing_cluster=:cluster,
+                    workflow_run_id=:run_id, processing_end_time=NULL, last_error=NULL,
+                    processing_cluster=:cluster,
                     processing_user=:user, processing_host=:host,
                     input_location=:input_location, work_directory=:work_directory,
                     output_location=:output_location, last_updated_at=:now
@@ -86,6 +87,15 @@ class FlocsDB:
                 raise LookupError(
                     f"Expected one field {name}, target {target}; updated {cursor.rowcount}."
                 )
+
+    def record_run_end(self, run_id, error=None):
+        now = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(self.DATABASE) as db:
+            db.execute(
+                f"""UPDATE {self.TABLE_NAME} SET processing_end_time=?, last_error=?,
+                    last_updated_at=? WHERE workflow_run_id=?""",
+                (now, error, now, run_id),
+            )
 
     def get_db_columns(self, obsid: str = "", intent="%"):
         valid_intent = ["vlbi-widefield", "vlbi-single-target", "%"]
