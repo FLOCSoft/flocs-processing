@@ -51,28 +51,45 @@ PIPELINES = Literal[
 
 
 def get_measurement_set_metadata(ms_paths: list[Path], field_name: str) -> dict:
-    pointing_centres = []
-    frequency_lows = []
-    frequency_highs = []
+    if not ms_paths:
+        raise ValueError("No target Measurement Sets were provided.")
+    ms_paths = sorted(
+        ms_paths, key=lambda path: int(re.search(r"_SB(\d+)", path.name).group(1))
+    )
+    first_ms = ms_paths[0]
+    last_ms = ms_paths[-1]
+
+    with table(f"{first_ms}::FIELD", ack=False) as fields:
+        names = fields.getcol("NAME")
+        field_rows = [
+            row
+            for row, name in enumerate(names)
+            if name.casefold() == field_name.casefold()
+        ]
+        field_row = field_rows[0] if field_rows else 0
+        phase_dir = np.asarray(fields.getcell("PHASE_DIR", field_row)).reshape(-1, 2)[0]
+
     frequency_widths = set()
-    time_intervals = set()
     stations = {"core": set(), "remote": set(), "international": set()}
+    with table(f"{first_ms}::SPECTRAL_WINDOW", ack=False) as spectral_windows:
+        first_frequency_lows = []
+        first_frequency_highs = []
+        for row in range(spectral_windows.nrows()):
+            frequencies = np.asarray(
+                spectral_windows.getcell("CHAN_FREQ", row), dtype=float
+            ).ravel()
+            widths = np.abs(
+                np.asarray(spectral_windows.getcell("CHAN_WIDTH", row), dtype=float)
+            ).ravel()
+            first_frequency_lows.extend(frequencies - widths / 2)
+            first_frequency_highs.extend(frequencies + widths / 2)
+            frequency_widths.update(widths)
 
-    for ms_path in ms_paths:
-        with table(f"{ms_path}::FIELD", ack=False) as fields:
-            names = fields.getcol("NAME")
-            field_rows = [
-                row
-                for row, name in enumerate(names)
-                if name.casefold() == field_name.casefold()
-            ]
-            field_row = field_rows[0] if field_rows else 0
-            phase_dir = np.asarray(fields.getcell("PHASE_DIR", field_row)).reshape(
-                -1, 2
-            )[0]
-            pointing_centres.append(phase_dir)
-
-        with table(f"{ms_path}::SPECTRAL_WINDOW", ack=False) as spectral_windows:
+    if first_ms == last_ms:
+        frequency_max = max(first_frequency_highs)
+    else:
+        with table(f"{last_ms}::SPECTRAL_WINDOW", ack=False) as spectral_windows:
+            last_frequency_highs = []
             for row in range(spectral_windows.nrows()):
                 frequencies = np.asarray(
                     spectral_windows.getcell("CHAN_FREQ", row), dtype=float
@@ -80,48 +97,73 @@ def get_measurement_set_metadata(ms_paths: list[Path], field_name: str) -> dict:
                 widths = np.abs(
                     np.asarray(spectral_windows.getcell("CHAN_WIDTH", row), dtype=float)
                 ).ravel()
-                frequency_lows.extend(frequencies - widths / 2)
-                frequency_highs.extend(frequencies + widths / 2)
-                frequency_widths.update(widths)
+                last_frequency_highs.extend(frequencies + widths / 2)
+        frequency_max = max(last_frequency_highs)
 
-        with table(f"{ms_path}::ANTENNA", ack=False) as antennas:
-            for name in antennas.getcol("NAME"):
-                station_match = re.match(r"^([A-Z]{2}\d+)", name)
-                if station_match is None:
-                    raise ValueError(
-                        f"Unrecognized LOFAR station name {name!r} in {ms_path}."
-                    )
-                station = station_match.group(1)
-                station_type = (
-                    "core"
-                    if station.startswith("CS")
-                    else "remote"
-                    if station.startswith("RS")
-                    else "international"
+    with table(f"{first_ms}::ANTENNA", ack=False) as antennas:
+        for name in antennas.getcol("NAME"):
+            station_match = re.match(r"^([A-Z]{2}\d+)", name)
+            if station_match is None:
+                raise ValueError(
+                    f"Unrecognized LOFAR station name {name!r} in {first_ms}."
                 )
-                stations[station_type].add(station)
+            station = station_match.group(1)
+            station_type = (
+                "core"
+                if station.startswith("CS")
+                else "remote"
+                if station.startswith("RS")
+                else "international"
+            )
+            stations[station_type].add(station)
 
-        with table(str(ms_path), ack=False) as main:
-            if main.nrows():
-                # INTERVAL is constant within an MS; read one row instead of its full MAIN column.
-                time_intervals.add(float(main.getcell("INTERVAL", 0)))
+    with table(str(first_ms), ack=False) as main:
+        time_resolution = float(main.getcell("INTERVAL", 0)) if main.nrows() else None
 
-    if not pointing_centres:
-        raise ValueError("No target Measurement Sets were provided.")
-    if not all(
-        np.allclose(pointing_centres[0], centre) for centre in pointing_centres[1:]
-    ):
-        raise ValueError("Target Measurement Sets have different pointing centres.")
+    with table(f"{first_ms}::OBSERVATION", ack=False) as observation:
+        if observation.nrows():
+            project_code = observation.getcell("PROJECT", 0)
+            time_range = np.asarray(
+                observation.getcell("TIME_RANGE", 0), dtype=float
+            ).ravel()
+            observation_start = Time(
+                time_range[0] / 86400, format="mjd", scale="utc"
+            ).to_datetime(timezone=timezone.utc)
+            duration_s = float(time_range[1] - time_range[0])
+            observation_date = observation_start.isoformat()
+            integration_hours = duration_s / 3600
+        else:
+            project_code = None
+            observation_start = None
+            duration_s = None
+            observation_date = None
+            integration_hours = None
+
+    pointing_ra_deg = float(np.degrees(phase_dir[0]) % 360)
+    pointing_dec_deg = float(np.degrees(phase_dir[1]))
 
     return {
-        "pointing_ra_deg": float(np.degrees(pointing_centres[0][0]) % 360),
-        "pointing_dec_deg": float(np.degrees(pointing_centres[0][1])),
-        "freq_min_mhz": min(frequency_lows) / 1e6,
-        "freq_max_mhz": max(frequency_highs) / 1e6,
+        "project_code": project_code,
+        "observation_date": observation_date,
+        "pointing_ra_deg": pointing_ra_deg,
+        "pointing_dec_deg": pointing_dec_deg,
+        "integration_hours": integration_hours,
+        "elevation_mean_deg": (
+            mean_elevation_deg(
+                ra_deg=pointing_ra_deg,
+                dec_deg=pointing_dec_deg,
+                start=observation_start,
+                duration_s=duration_s,
+            )
+            if observation_start is not None and duration_s is not None
+            else None
+        ),
+        "freq_min_mhz": min(first_frequency_lows) / 1e6,
+        "freq_max_mhz": frequency_max / 1e6,
         "frequency_resolution_hz": (
             frequency_widths.pop() if len(frequency_widths) == 1 else None
         ),
-        "time_resolution_s": time_intervals.pop() if len(time_intervals) == 1 else None,
+        "time_resolution_s": time_resolution,
         "nr_core": len(stations["core"]),
         "nr_remote": len(stations["remote"]),
         "nr_international": len(stations["international"]),
