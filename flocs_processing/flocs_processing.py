@@ -358,22 +358,29 @@ def mean_elevation_deg(
 
 @app.command()
 def add_field(
-    field_name: Annotated[str, Parameter(help="Name of the source/field to add.")],
+    field_name: Annotated[
+        Optional[str], Parameter(help="Name of the source/field to add or infer.")
+    ] = None,
     sas_id_calibrators: Annotated[
-        list[str],
-        Parameter(help="SAS IDs of the calibrators to add.", consume_multiple=True),
-    ],
+        Optional[list[str]],
+        Parameter(help="Calibrator SAS IDs to add or infer.", consume_multiple=True),
+    ] = None,
     sas_id_target: Annotated[
-        str,
-        Parameter(help="SAS ID of the target to add.", consume_multiple=True),
-    ],
+        Optional[str],
+        Parameter(help="Target SAS ID to add or infer.", consume_multiple=True),
+    ] = None,
     dbname: Annotated[
-        str, Parameter(help="Sqlite3 database from which processing will be done.")
-    ],
+        Optional[str],
+        Parameter(
+            help="Sqlite3 database from which processing will be done.", required=True
+        ),
+    ] = None,
     intent: Annotated[
-        Literal["vlbi-widefield", "vlbi-single-target"],
-        Parameter(help="Workflow this field needs to be processed with."),
-    ],
+        Optional[Literal["vlbi-widefield", "vlbi-single-target"]],
+        Parameter(
+            help="Workflow this field needs to be processed with.", required=True
+        ),
+    ] = None,
     table_name: Annotated[
         str, Parameter(help="Database table that will be processed.")
     ] = "processing_flocs",
@@ -390,10 +397,14 @@ def add_field(
     data_dir: Annotated[
         Optional[str],
         Parameter(
-            help="Data directory containing existing target and calibrator MSes."
+            help="Field directory; infer the field name and SAS IDs when omitted."
         ),
     ] = None,
 ):
+    if dbname is None:
+        raise ValueError("A database name is required.")
+    if intent is None:
+        raise ValueError("An intent is required.")
     if (
         freq_min_mhz is not None
         and freq_max_mhz is not None
@@ -410,6 +421,43 @@ def add_field(
     data_path = Path(data_dir) if data_dir else None
     if data_path is not None and not data_path.is_dir():
         raise FileNotFoundError(f"Data directory {data_dir} does not exist.")
+    target_ms = []
+    if data_path is not None:
+        if field_name is None:
+            field_name = data_path.name
+
+        target_paths = sorted(
+            path
+            for path in (data_path / "target").glob("L*")
+            if path.is_dir() and re.fullmatch(r"L\d+", path.name)
+        )
+        if sas_id_target is None:
+            if len(target_paths) != 1:
+                raise ValueError(
+                    f"Expected one target SAS ID under {data_path / 'target'}, found {len(target_paths)}."
+                )
+            sas_id_target = target_paths[0].name[1:]
+        target_ms = sorted(
+            path
+            for path in (data_path / "target" / f"L{sas_id_target}").glob("*.MS")
+            if path.is_dir()
+        )
+
+        if sas_id_calibrators is None:
+            sas_id_calibrators = sorted(
+                path.name[1:]
+                for path in (data_path / "calibrator").glob("L*")
+                if path.is_dir() and re.fullmatch(r"L\d+", path.name)
+            )
+
+    if field_name is None or sas_id_target is None:
+        raise ValueError(
+            "Field name and target SAS ID are required unless they can be inferred from --data-dir."
+        )
+    if sas_id_calibrators is None:
+        sas_id_calibrators = []
+    if len(sas_id_calibrators) > 2:
+        raise ValueError("At most two calibrator SAS IDs can be stored.")
 
     metadata = {"freq_min_mhz": freq_min_mhz, "freq_max_mhz": freq_max_mhz}
     if not offline:
@@ -417,17 +465,11 @@ def add_field(
             get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
         )
     if data_path is not None:
-        field_path = data_path / field_name
-        target_ms = sorted(
-            path
-            for path in (field_path / "target" / f"L{sas_id_target}").glob("*.MS")
-            if path.is_dir()
-        )
         if target_ms:
             metadata.update(get_measurement_set_metadata(target_ms, field_name))
 
-        dataset_paths = [field_path / "target" / f"L{sas_id_target}"] + [
-            field_path / "calibrator" / f"L{sas_id_calibrator}"
+        dataset_paths = [data_path / "target" / f"L{sas_id_target}"] + [
+            data_path / "calibrator" / f"L{sas_id_calibrator}"
             for sas_id_calibrator in sas_id_calibrators
         ]
         metadata["downloaded"] = int(
