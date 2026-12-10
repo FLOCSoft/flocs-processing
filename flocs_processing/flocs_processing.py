@@ -8,12 +8,15 @@ from astropy.utils import iers
 from cyclopts import Parameter
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 import cyclopts
 import functools
 import numpy as np
 import oracledb
+import re
 import subprocess
 import structlog
+from casacore.tables import table
 from typing import Annotated, Literal, Optional, get_args
 
 try:
@@ -45,6 +48,84 @@ PIPELINES = Literal[
     "vlbi_facet_subtract",
     "vlbi_facet_imaging",
 ]
+
+
+def get_measurement_set_metadata(ms_paths: list[Path], field_name: str) -> dict:
+    pointing_centres = []
+    frequency_lows = []
+    frequency_highs = []
+    frequency_widths = set()
+    time_intervals = set()
+    stations = {"core": set(), "remote": set(), "international": set()}
+
+    for ms_path in ms_paths:
+        with table(f"{ms_path}::FIELD", ack=False) as fields:
+            names = fields.getcol("NAME")
+            field_rows = [
+                row
+                for row, name in enumerate(names)
+                if name.casefold() == field_name.casefold()
+            ]
+            field_row = field_rows[0] if field_rows else 0
+            phase_dir = np.asarray(fields.getcell("PHASE_DIR", field_row)).reshape(
+                -1, 2
+            )[0]
+            pointing_centres.append(phase_dir)
+
+        with table(f"{ms_path}::SPECTRAL_WINDOW", ack=False) as spectral_windows:
+            for row in range(spectral_windows.nrows()):
+                frequencies = np.asarray(
+                    spectral_windows.getcell("CHAN_FREQ", row), dtype=float
+                ).ravel()
+                widths = np.abs(
+                    np.asarray(spectral_windows.getcell("CHAN_WIDTH", row), dtype=float)
+                ).ravel()
+                frequency_lows.extend(frequencies - widths / 2)
+                frequency_highs.extend(frequencies + widths / 2)
+                frequency_widths.update(widths)
+
+        with table(f"{ms_path}::ANTENNA", ack=False) as antennas:
+            for name in antennas.getcol("NAME"):
+                station_match = re.match(r"^([A-Z]{2}\d+)", name)
+                if station_match is None:
+                    raise ValueError(
+                        f"Unrecognized LOFAR station name {name!r} in {ms_path}."
+                    )
+                station = station_match.group(1)
+                station_type = (
+                    "core"
+                    if station.startswith("CS")
+                    else "remote"
+                    if station.startswith("RS")
+                    else "international"
+                )
+                stations[station_type].add(station)
+
+        with table(str(ms_path), ack=False) as main:
+            if main.nrows():
+                # INTERVAL is constant within an MS; read one row instead of its full MAIN column.
+                time_intervals.add(float(main.getcell("INTERVAL", 0)))
+
+    if not pointing_centres:
+        raise ValueError("No target Measurement Sets were provided.")
+    if not all(
+        np.allclose(pointing_centres[0], centre) for centre in pointing_centres[1:]
+    ):
+        raise ValueError("Target Measurement Sets have different pointing centres.")
+
+    return {
+        "pointing_ra_deg": float(np.degrees(pointing_centres[0][0]) % 360),
+        "pointing_dec_deg": float(np.degrees(pointing_centres[0][1])),
+        "freq_min_mhz": min(frequency_lows) / 1e6,
+        "freq_max_mhz": max(frequency_highs) / 1e6,
+        "frequency_resolution_hz": (
+            frequency_widths.pop() if len(frequency_widths) == 1 else None
+        ),
+        "time_resolution_s": time_intervals.pop() if len(time_intervals) == 1 else None,
+        "nr_core": len(stations["core"]),
+        "nr_remote": len(stations["remote"]),
+        "nr_international": len(stations["international"]),
+    }
 
 
 class FIELD_STATUS(Enum):
@@ -306,6 +387,12 @@ def add_field(
     freq_max_mhz: Annotated[
         Optional[float], Parameter(help="Maximum target frequency in MHz.")
     ] = None,
+    data_dir: Annotated[
+        Optional[str],
+        Parameter(
+            help="Data directory containing existing target and calibrator MSes."
+        ),
+    ] = None,
 ):
     if (
         freq_min_mhz is not None
@@ -320,11 +407,37 @@ def add_field(
     elif not pipelines and intent == "vlbi-single-target":
         pipelines = "linc,vlbi-delay-single-target"
 
+    data_path = Path(data_dir) if data_dir else None
+    if data_path is not None and not data_path.is_dir():
+        raise FileNotFoundError(f"Data directory {data_dir} does not exist.")
+
     metadata = {"freq_min_mhz": freq_min_mhz, "freq_max_mhz": freq_max_mhz}
     if not offline:
         metadata.update(
             get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
         )
+    if data_path is not None:
+        field_path = data_path / field_name
+        target_ms = sorted(
+            path
+            for path in (field_path / "target" / f"L{sas_id_target}").glob("*.MS")
+            if path.is_dir()
+        )
+        if target_ms:
+            metadata.update(get_measurement_set_metadata(target_ms, field_name))
+
+        dataset_paths = [field_path / "target" / f"L{sas_id_target}"] + [
+            field_path / "calibrator" / f"L{sas_id_calibrator}"
+            for sas_id_calibrator in sas_id_calibrators
+        ]
+        metadata["downloaded"] = int(
+            bool(target_ms)
+            and all(
+                any(path.is_dir() for path in dataset_path.glob("*.MS"))
+                for dataset_path in dataset_paths
+            )
+        )
+        metadata["number_subbands_downloaded"] = len(target_ms)
     metadata.update({"intent": intent, "pipelines": pipelines})
     metadata["last_updated_at"] = datetime.now(timezone.utc).isoformat()
 
