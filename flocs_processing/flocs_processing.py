@@ -460,10 +460,6 @@ def add_field(
         raise ValueError("At most two calibrator SAS IDs can be stored.")
 
     metadata = {"freq_min_mhz": freq_min_mhz, "freq_max_mhz": freq_max_mhz}
-    if not offline:
-        metadata.update(
-            get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
-        )
     if data_path is not None:
         if target_ms:
             metadata.update(get_measurement_set_metadata(target_ms, field_name))
@@ -480,6 +476,10 @@ def add_field(
             )
         )
         metadata["number_subbands_downloaded"] = len(target_ms)
+    elif not offline:
+        metadata.update(
+            get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
+        )
     metadata.update({"intent": intent, "pipelines": pipelines})
     metadata["last_updated_at"] = datetime.now(timezone.utc).isoformat()
 
