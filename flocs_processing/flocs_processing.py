@@ -5,6 +5,7 @@ from astropy import units as u
 from astropy.coordinates import AltAz, EarthLocation, SkyCoord
 from astropy.time import Time
 from astropy.utils import iers
+import configparser
 from cyclopts import Parameter
 from datetime import datetime, timezone
 from enum import Enum
@@ -12,6 +13,7 @@ from pathlib import Path
 import cyclopts
 import functools
 import numpy as np
+import os
 import oracledb
 import re
 import subprocess
@@ -522,6 +524,40 @@ def add_field(
         metadata.update(
             get_lta_metadata(field_name, sas_id_target, freq_min_mhz, freq_max_mhz)
         )
+
+    output_path = data_path
+    if "FLOCS_AIRFLOW_CONFIG" in os.environ:
+        config = configparser.ConfigParser()
+        config.optionxform = str
+        config.read_string(
+            "[DEFAULT]\n" + Path(os.environ["FLOCS_AIRFLOW_CONFIG"]).read_text()
+        )
+        output_path = Path(config["DEFAULT"]["OUTPUT_DIR"]) / field_name
+
+    if output_path is not None and output_path.is_dir():
+        pipeline_statuses = {
+            "status_target": (sas_id_target, "LINC_target"),
+            "status_ddf": (sas_id_target, "DDF-pipeline"),
+            "status_vlbi_ddf_subtract": (sas_id_target, "VLBI_process-ddf"),
+            "status_vlbi_dd": (sas_id_target, "VLBI_dd-calibration"),
+            "status_vlbi_delay": (sas_id_target, "VLBI_delay-calibration"),
+            "status_vlbi_facet_subtract": (sas_id_target, "VLBI_facet-subtract"),
+            "status_vlbi_facet_imaging": (sas_id_target, "VLBI_facet-imaging"),
+        }
+        pipeline_statuses.update(
+            {
+                f"status_calibrator{index}": (sas_id, "LINC_calibrator")
+                for index, sas_id in enumerate(sas_id_calibrators, start=1)
+            }
+        )
+        run_directories = [path for path in output_path.iterdir() if path.is_dir()]
+        for column, (sas_id, pipeline) in pipeline_statuses.items():
+            if any(
+                sas_id in path.name and pipeline in path.name
+                for path in run_directories
+            ):
+                metadata[column] = PIPELINE_STATUS.finished.value
+
     metadata.update({"intent": intent, "pipelines": pipelines})
     metadata["last_updated_at"] = datetime.now(timezone.utc).isoformat()
 
