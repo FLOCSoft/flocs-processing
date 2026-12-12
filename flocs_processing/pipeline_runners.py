@@ -68,8 +68,10 @@ def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
     run = get_most_recent_run(outdir, f"L{sas_id}_", "VLBI_delay-calibration")
     results = run / "results_VLBI_delay-calibration"
     solutions = list(results.glob("merged*selfcalcycle???_linearfulljones*.h5"))
-    if len(solutions) != 1:
-        raise AirflowFailException(f"Expected one final delay solution in {results}.")
+    if len(solutions) == 0:
+        raise AirflowFailException(f"No delay solutions found in {results:s}.")
+    if len(solutions) > 1:
+        raise AirflowFailException(f"Multiple delay solutions found in {results:s}; expected one.")
     return solutions[0]
 
 
