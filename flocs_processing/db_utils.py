@@ -190,7 +190,7 @@ class FlocsDB:
         with sqlite3.connect(self.DATABASE) as db:
             cursor = db.cursor()
             cursor.execute(
-                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}' status_{identifier}='{PIPELINE_STATUS.processing.value}', processing_step=?, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
+                f"update {self.TABLE_NAME} set status='{FIELD_STATUS.processing.value}' status_{identifier}={PIPELINE_STATUS.processing.value}, processing_step=?, last_updated_at=? where target_name=='{name}' and sas_id_target=='{target}'",
                 (identifier, datetime.now(timezone.utc).isoformat()),
             )
 
