@@ -22,6 +22,14 @@ To start processing data, Airflow needs to be running. This can be setup automat
 
 All that is left is to put the relevant dags in `<your airflow folder>/dags`. As a user you can trigger the DAGs manually, or use the dispatcher DAGs which will start processing automatically. On the "Dags" tab of the web UI you should now see the DAGs available if everything went well. To manually trigger one, click on the name and on the subsequent page use the "Trigger" button in the top right. This is not needed for the dispatchers.
 
+### DDF-lite for ILoTSS
+
+Set `DDF_LITE = True` in the file pointed to by `FLOCS_AIRFLOW_CONFIG` to try
+DDF-lite on fresh ILoTSS DDF runs with pre-calibrated Measurement Sets. The
+runner uses full DDF when it finds no matching LoTSS model. Enable this only
+with a `flocs-runners` version that supports reading the target metadata and
+reusing the effective DDF configuration on restart.
+
 ### Manual setup
 For manual setup of the Airflow part do the following:
 
