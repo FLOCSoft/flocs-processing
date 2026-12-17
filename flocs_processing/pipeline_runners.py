@@ -1686,7 +1686,7 @@ def launch_ddf_pipeline(
     ]
     if restart:
         cmd.append("--restart")
-    elif DDF_LITE:
+    if DDF_LITE:
         cmd.append("--lite")
     cmd.append(str(target_ms_path))
     print(shlex.join(cmd))
