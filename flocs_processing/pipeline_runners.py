@@ -72,7 +72,9 @@ def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
     if len(solutions) == 0:
         raise AirflowFailException(f"No delay solutions found in {results:s}.")
     if len(solutions) > 1:
-        raise AirflowFailException(f"Multiple delay solutions found in {results:s}; expected one.")
+        raise AirflowFailException(
+            f"Multiple delay solutions found in {results:s}; expected one."
+        )
     return solutions[0]
 
 
