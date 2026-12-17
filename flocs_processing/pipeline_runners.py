@@ -1684,7 +1684,7 @@ def launch_ddf_pipeline(
     ]
     if restart:
         cmd.append("--restart")
-    elif DDF_LITE and any(target_ms_path.glob("*pre-cal.ms")):
+    elif DDF_LITE:
         cmd.append("--lite")
     cmd.append(str(target_ms_path))
     print(shlex.join(cmd))
