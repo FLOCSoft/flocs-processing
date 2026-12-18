@@ -39,6 +39,7 @@ OUTPUT_DIR = parser["DEFAULT"]["OUTPUT_DIR"]
 PROCESSING_DIR = parser["DEFAULT"]["PROCESSING_DIR"]
 NN_MODEL_CACHE = parser["DEFAULT"]["NN_MODEL_CACHE"]
 DDF_CONFIG = parser["DEFAULT"]["DDF_CONFIG"]
+DDF_LITE = parser.getboolean("DEFAULT", "DDF_LITE", fallback=True)
 FLUX_CALIBRATOR_TEMPLATE = parser["DEFAULT"]["FLUX_CALIBRATOR_TEMPLATE"]
 NEEDS_MANUAL_APPROVAL_DELAY = parser.getboolean(
     "DEFAULT", "NEEDS_MANUAL_APPROVAL_DELAY"
@@ -71,7 +72,9 @@ def get_delay_solution(outdir: str, sas_id: str) -> pathlib.Path:
     if len(solutions) == 0:
         raise AirflowFailException(f"No delay solutions found in {results:s}.")
     if len(solutions) > 1:
-        raise AirflowFailException(f"Multiple delay solutions found in {results:s}; expected one.")
+        raise AirflowFailException(
+            f"Multiple delay solutions found in {results:s}; expected one."
+        )
     return solutions[0]
 
 
@@ -1683,6 +1686,8 @@ def launch_ddf_pipeline(
     ]
     if restart:
         cmd.append("--restart")
+    if DDF_LITE:
+        cmd.append("--lite")
     cmd.append(str(target_ms_path))
     print(shlex.join(cmd))
     db.set_status_processing(field["target_name"], "ddf", field["sas_id_target"])
